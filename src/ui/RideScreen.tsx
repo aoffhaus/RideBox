@@ -133,6 +133,10 @@ export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props
         case 'E':
           session.toggleErg();
           break;
+        case 'w':
+        case 'W':
+          session.changeWorld();
+          break;
         case 'l':
         case 'L':
           session.extendInterval(60);
@@ -219,6 +223,11 @@ export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props
               <button onClick={() => session.skipInterval()} title="→ key">Skip ⏭</button>
             </>
           )}
+          {session.portalRun && (
+            <button className="span2" onClick={() => session.changeWorld()} title="Jump to another world now (W key)">
+              🌀 Change world
+            </button>
+          )}
           <button onClick={() => setShowSettings((v) => !v)} title="Ride settings" aria-label="Ride settings" aria-expanded={showSettings}>⚙ Settings</button>
           <button onClick={() => setShowHelp((h) => !h)} title="Keyboard shortcuts">? Keys</button>
           <button className="danger span2" onClick={() => setConfirmEnd(true)} title="Esc key">End ride</button>
@@ -257,6 +266,7 @@ export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props
                 <tr><td>1 / 2 / 3</td><td>Camera: chase (default) / close chase / first person</td></tr>
                 <tr><td>+ / − (or ↑ / ↓)</td><td>Intensity ±1%</td></tr>
                 <tr><td>→</td><td>Skip to next interval</td></tr>
+                {session.portalRun && <tr><td>W</td><td>Change world (portal run)</td></tr>}
                 <tr><td>L</td><td>Extend current interval by 1 min</td></tr>
                 <tr><td>E</td><td>Toggle ERG (off = SIM/slope mode, you control power)</td></tr>
                 <tr><td>K</td><td>Manual lap (free ride)</td></tr>
