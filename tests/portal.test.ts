@@ -128,3 +128,30 @@ describe('portal runs', () => {
   });
 
 });
+
+describe('change world button', () => {
+  it('jumps to another world mid-interval without touching the workout or odometer', () => {
+    const { s, trainer } = ride({ portalSeed: 5 });
+    for (let i = 0; i < 100; i++) {
+      trainer.push(200);
+      s.tick(0.1);
+    }
+    const before = s.snapshot();
+    const preset = s.route.preset.id;
+    s.changeWorld();
+    const after = s.snapshot();
+    expect(s.routeEpoch).toBe(1);
+    expect(s.route.preset.id).not.toBe(preset);
+    expect(after.distance).toBe(before.distance);
+    expect(after.altitude).toBeCloseTo(before.altitude, 5);
+    expect(after.workout!.index).toBe(before.workout!.index);
+    expect(after.workout!.timeInInterval).toBe(before.workout!.timeInInterval);
+    expect(s.worlds).toHaveLength(2);
+  });
+
+  it('does nothing outside a portal run', () => {
+    const { s } = ride();
+    s.changeWorld();
+    expect(s.routeEpoch).toBe(0);
+  });
+});

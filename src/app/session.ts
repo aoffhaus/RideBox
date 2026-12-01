@@ -328,6 +328,11 @@ export class RideSession {
   skipInterval() {
     this.engine?.skip();
   }
+  /** Portal run: jump to another world right now, mid-interval (the workout carries on). */
+  changeWorld() {
+    if (!this.portalRand) return;
+    this.teleport(pickPortalJump(this.portalRand, this.route.preset.id));
+  }
   extendInterval(sec = 60) {
     this.engine?.extend(sec);
   }
