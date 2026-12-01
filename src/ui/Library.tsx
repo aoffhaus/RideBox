@@ -37,9 +37,11 @@ interface Props {
   onChange: () => void;
   onRide: (w: StoredWorkout) => void;
   onEdit: (w: StoredWorkout | null) => void;
+  /** guest profile: browse and ride only (the library belongs to the owner) */
+  readOnly?: boolean;
 }
 
-export function Library({ workouts, ftp, levels, onChange, onRide, onEdit }: Props) {
+export function Library({ workouts, ftp, levels, onChange, onRide, onEdit, readOnly }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [paste, setPaste] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -85,6 +87,7 @@ export function Library({ workouts, ftp, levels, onChange, onRide, onEdit }: Pro
 
   return (
     <div className="page">
+      {!readOnly && (
       <div
         className={`import-box ${drag ? 'drag' : ''}`}
         onDragOver={(e) => {
@@ -122,6 +125,7 @@ export function Library({ workouts, ftp, levels, onChange, onRide, onEdit }: Pro
           {msg && <span className={msg.ok ? 'ok' : 'err'}>{msg.text}</span>}
         </div>
       </div>
+      )}
 
       <div className="lib-head">
         <h2>Library ({shown.length === workouts.length ? workouts.length : `${shown.length} of ${workouts.length}`})</h2>
@@ -172,21 +176,23 @@ export function Library({ workouts, ftp, levels, onChange, onRide, onEdit }: Pro
               <WorkoutChart intervals={iv} ftp={ftp} height={60} compact />
               {sw.workout.description && <div className="muted small desc">{sw.workout.description}</div>}
               <div className="row small-buttons">
-                <button onClick={() => onEdit(sw)}>Edit</button>
+                {!readOnly && <button onClick={() => onEdit(sw)}>Edit</button>}
                 <button onClick={() => downloadBlob(toRideBoxJson(sw.workout), `${sw.workout.name}.json`, 'application/json')}>JSON</button>
                 <button onClick={() => downloadBlob(toZwo(sw.workout, ftp), `${sw.workout.name}.zwo`, 'application/xml')}>.zwo</button>
                 <button onClick={() => downloadBlob(toMrc(sw.workout, ftp, iv), `${sw.workout.name}.mrc`, 'text/plain')}>.mrc</button>
-                <button
-                  className="danger-text"
-                  onClick={async () => {
-                    if (confirm(`Delete "${sw.workout.name}"?`)) {
-                      await deleteWorkout(sw.id);
-                      onChange();
-                    }
-                  }}
-                >
-                  Delete
-                </button>
+                {!readOnly && (
+                  <button
+                    className="danger-text"
+                    onClick={async () => {
+                      if (confirm(`Delete "${sw.workout.name}"?`)) {
+                        await deleteWorkout(sw.id);
+                        onChange();
+                      }
+                    }}
+                  >
+                    Delete
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -202,10 +208,14 @@ export function Library({ workouts, ftp, levels, onChange, onRide, onEdit }: Pro
             setViewing(null);
             onRide(w);
           }}
-          onEdit={(w) => {
-            setViewing(null);
-            onEdit(w);
-          }}
+          onEdit={
+            readOnly
+              ? undefined
+              : (w) => {
+                  setViewing(null);
+                  onEdit(w);
+                }
+          }
         />
       )}
     </div>

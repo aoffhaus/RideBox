@@ -144,8 +144,10 @@ function FeelPicker({ ride, onFeel }: { ride: RideRecord; onFeel: (r: RideRecord
   );
 }
 
-export function Summary({ ride, settings, stravaConnected, onStravaUpload, onRename, onDelete, onClose, onFeel, children }: {
+export function Summary({ ride, settings, stravaConnected, onStravaUpload, onRename, onDelete, onClose, onFeel, children, simple }: {
   ride: RideRecord;
+  /** guest profile: no feel rating, Strava upload or power curve against the owner's history */
+  simple?: boolean;
   onFeel: (r: RideRecord, feel: number) => void;
   /** level change and coach suggestions for this ride */
   children?: ReactNode;
@@ -219,9 +221,9 @@ export function Summary({ ride, settings, stravaConnected, onStravaUpload, onRen
           (Sign in to Garmin first if asked, then go to <a href="https://connect.garmin.com/modern/import-data" target="_blank" rel="noreferrer">Import Data</a> again.)
         </div>
       )}
-      <FeelPicker ride={ride} onFeel={onFeel} />
+      {!simple && <FeelPicker ride={ride} onFeel={onFeel} />}
       {children}
-      <StravaPanel ride={ride} connected={stravaConnected} onUpload={(r, opts) => onStravaUpload({ ...r, name: name.trim() || r.name }, opts)} />
+      {!simple && <StravaPanel ride={ride} connected={stravaConnected} onUpload={(r, opts) => onStravaUpload({ ...r, name: name.trim() || r.name }, opts)} />}
       <RidePhotos ride={ride} settings={settings} />
       <div className="stats-grid">
         {[
@@ -249,7 +251,7 @@ export function Summary({ ride, settings, stravaConnected, onStravaUpload, onRen
         <span style={{ color: '#fff' }}>■ power</span> <span style={{ color: '#f2c94c' }}>■ target</span> <span style={{ color: '#ff6b81' }}>■ heart rate</span>{' '}
         <span style={{ color: CADENCE_COLOR }}>■ cadence</span>
       </div>
-      {curve && <ActivityPowerCurve id={ride.id} start={ride.startTime} curve={curve} settings={settings} onHighlight={setHl} />}
+      {curve && !simple && <ActivityPowerCurve id={ride.id} start={ride.startTime} curve={curve} settings={settings} onHighlight={setHl} />}
       {ride.laps.length > 1 && (
         <table className="laps">
           <thead>
