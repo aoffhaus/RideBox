@@ -11,12 +11,15 @@ export { DEFAULT_SETTINGS, reactLabel, uid, type Settings, type StoredWorkout } 
 // backend by ./sync.ts when the app is served from there. Every write here stamps
 // the record and marks it dirty so the sync engine can push it.
 
-export const SYNCED_STORES = ['workouts', 'rides', 'kv', 'calendar', 'plans', 'strava_acts', 'strava_streams'] as const;
+// guest_rides: rides recorded under a guest profile (src/storage/profiles.ts). They live in
+// their own store so the owner's fitness, levels, best efforts, calendar and the Claude
+// connector, which all read 'rides', never see them.
+export const SYNCED_STORES = ['workouts', 'rides', 'kv', 'calendar', 'plans', 'strava_acts', 'strava_streams', 'guest_rides'] as const;
 export type SyncedStore = (typeof SYNCED_STORES)[number];
 
 let dbp: Promise<IDBPDatabase> | null = null;
 export function db() {
-  dbp ??= openDB('ridebox', 4, {
+  dbp ??= openDB('ridebox', 5, {
     upgrade(d, oldVersion) {
       if (oldVersion < 1) {
         d.createObjectStore('workouts', { keyPath: 'id' });
@@ -34,6 +37,8 @@ export function db() {
       if (oldVersion < 3) d.createObjectStore('strava_streams', { keyPath: 'id' });
       // ride screenshots (Blobs), keyed by ride id; local-only, not synced
       if (oldVersion < 4) d.createObjectStore('ride_photos');
+      // rides of guest profiles, kept apart from the owner's
+      if (oldVersion < 5) d.createObjectStore('guest_rides', { keyPath: 'id' });
     },
   });
   return dbp;

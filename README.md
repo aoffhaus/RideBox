@@ -33,6 +33,15 @@ The **mini map** (top right) turns with you so your direction is always up. The 
 
 The arch ahead of you sits where you'll be when the current interval ends. Its position is recalculated continuously from your speed, so you ride through it exactly as the interval finishes. The arch's color is the power zone of the next interval. A faint second arch marks the end of the interval after that.
 
+## Guest profiles (someone else riding your trainer)
+
+Pick **+ Add a profile…** from the profile menu next to the RideBox logo, give it a name, and set that rider's FTP and weight in Settings. A guest profile is just for riding workouts: it shows **Ride**, **Workouts** (your library, browse and ride only), **History** (their rides only) and **Settings**.
+
+- Guest rides are stored separately, so they never touch your fitness, progression levels, best efforts, calendar, plan, coach or the Claude connector, and they can't be uploaded to your Strava. They can be downloaded as .fit or sent to Garmin Connect.
+- Workouts are scaled to the guest's FTP, and the trainer uses the guest's weight.
+- The profile list syncs across browsers, but which profile is active is chosen per browser: switch back to **Main profile** from the same menu.
+- Rename or delete a guest profile (with its rides) in its Settings.
+
 ## Strava upload
 
 On your private Cloudflare site, Strava is held by the server: your Strava API app's secret is a Worker secret, the Worker keeps your Strava sign-in, and the browser never sees either. One-time setup:

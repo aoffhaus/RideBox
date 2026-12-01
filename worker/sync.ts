@@ -25,7 +25,7 @@ export async function deleteBlob(db: D1Database, key: string) {
   await db.prepare('DELETE FROM blob_chunks WHERE key = ?').bind(key).run();
 }
 
-export const SYNCED_STORES = ['workouts', 'rides', 'kv', 'calendar', 'plans', 'strava_acts', 'strava_streams'] as const;
+export const SYNCED_STORES = ['workouts', 'rides', 'kv', 'calendar', 'plans', 'strava_acts', 'strava_streams', 'guest_rides'] as const;
 export type SyncedStoreName = (typeof SYNCED_STORES)[number];
 const STORES = new Set<string>(SYNCED_STORES);
 

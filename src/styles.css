@@ -66,6 +66,7 @@ textarea { width: 100%; font-family: ui-monospace, Menlo, monospace; font-size: 
   position: sticky; top: 0; z-index: 5; flex-wrap: wrap;
 }
 .brand { font-weight: 700; font-size: 17px; }
+.profile-switch { width: auto; max-width: 180px; padding: 4px 8px; font-size: 13px; }
 nav { display: flex; gap: 4px; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 nav button { background: transparent; border-color: transparent; }
 nav button.active { background: var(--panel-2); border-color: var(--border); }

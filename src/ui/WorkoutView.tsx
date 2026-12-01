@@ -8,7 +8,8 @@ interface Props {
   ftp: number;
   onClose: () => void;
   onRide: (w: StoredWorkout) => void;
-  onEdit: (w: StoredWorkout) => void;
+  /** omitted: no Edit button */
+  onEdit?: (w: StoredWorkout) => void;
 }
 
 /** Full-size view of one workout: large hoverable chart plus the interval list. */
@@ -37,7 +38,7 @@ export function WorkoutView({ workout, ftp, onClose, onRide, onEdit }: Props) {
             </div>
           </div>
           <div className="row">
-            <button onClick={() => onEdit(workout)}>Edit</button>
+            {onEdit && <button onClick={() => onEdit(workout)}>Edit</button>}
             <button className="primary" onClick={() => onRide(workout)}>Ride ▶</button>
             <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
           </div>

@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { exportAll, importAll, reactLabel, type Backup, type Settings } from '../storage/db';
 import { BOOKMARKLET } from './bookmarklet';
 import { CLAUDE_PROMPT } from './claudePrompt';
 import { StravaSettings } from './StravaSettings';
 import type { StravaConfig } from '../strava/strava';
 
-export function SettingsPage({ settings, onSave, strava, onStravaChange, onImported }: {
+export function SettingsPage({ settings, onSave, strava, onStravaChange, onImported, riderOnly, children }: {
   settings: Settings;
+  /** guest profile: only the rider and display settings */
+  riderOnly?: boolean;
+  /** shown above the rider settings */
+  children?: ReactNode;
   onSave: (s: Settings) => void;
   strava: StravaConfig;
   onStravaChange: (c: StravaConfig) => void;
@@ -32,6 +36,7 @@ export function SettingsPage({ settings, onSave, strava, onStravaChange, onImpor
   };
   return (
     <div className="page narrow">
+      {children}
       <h2>Rider</h2>
       <div className="fields">
         {num('ftp', 'FTP (W)')}
@@ -90,7 +95,8 @@ export function SettingsPage({ settings, onSave, strava, onStravaChange, onImpor
         </label>
       </div>
       <button className="primary" onClick={() => onSave(s)}>Save settings</button>
-
+      {!riderOnly && (
+      <>
       <StravaSettings config={strava} onChange={onStravaChange} onImported={onImported} />
 
       <h2>TrainerRoad workouts</h2>
@@ -151,6 +157,8 @@ export function SettingsPage({ settings, onSave, strava, onStravaChange, onImpor
           />
         </label>
       </div>
+      </>
+      )}
 
       <h2>Tips</h2>
       <ul className="muted small">

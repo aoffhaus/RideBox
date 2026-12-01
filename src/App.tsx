@@ -28,6 +28,9 @@ import { dayKey, today } from './training/load';
 import { ftpOn, withRiderHistory } from './training/ftp';
 import { Calendar } from './ui/Calendar';
 import { computeLevels, ZONE_NAMES } from './training/levels';
+
+/** Guests have no progression levels (theirs aren't tracked). */
+const NO_LEVELS = Object.fromEntries(LEVEL_ZONES.map((z) => [z, null])) as Levels;
 import { LevelsCard } from './ui/Levels';
 import { adaptSuggestion, type CoachState, type PlanResult } from './training/coach';
 import type { AdaptInput } from './training/coachSchema';
@@ -42,6 +45,8 @@ import { Fitness } from './ui/Fitness';
 import { BestEfforts } from './ui/BestEfforts';
 import { MobileApp } from './mobile/MobileApp';
 import { ChainTracker } from './chains/ChainTracker';
+import { activeProfileId, deleteGuestRide, listGuestRides, listProfiles, newProfile, removeProfile, saveGuestRide, setActiveProfileId, upsertProfile, type GuestRide, type Profile } from './storage/profiles';
+import { LEVEL_ZONES, type Levels } from './training/levels';
 
 const PHONE_QUERY = '(max-width: 760px), (pointer: coarse) and (max-width: 1024px)';
 const DESKTOP_KEY = 'ridebox-force-desktop';
@@ -83,6 +88,29 @@ const SYNC_LABEL: Record<SyncStatus, string> = { off: '', syncing: '⟳ Syncing'
 type Tab = 'ride' | 'calendar' | 'workouts' | 'fitness' | 'efforts' | 'history' | 'chains' | 'settings';
 const TABS: Tab[] = ['ride', 'calendar', 'workouts', 'fitness', 'efforts', 'history', 'chains', 'settings'];
 const TAB_LABELS: Partial<Record<Tab, string>> = { efforts: 'Best efforts' };
+/** A guest profile just rides workouts: no calendar, plan, fitness or coach. */
+const GUEST_TABS: Tab[] = ['ride', 'workouts', 'history', 'settings'];
+const ADD_PROFILE = '__add';
+
+/** Who's riding: the owner ('') or a guest profile. */
+function ProfileSwitcher({ profiles, active, onSwitch, onAdd }: { profiles: Profile[]; active: string; onSwitch: (id: string) => void; onAdd: () => void }) {
+  return (
+    <select
+      className="profile-switch"
+      title="Who's riding? Guest rides never count toward the main profile's stats or plan."
+      value={active}
+      onChange={(e) => (e.target.value === ADD_PROFILE ? onAdd() : onSwitch(e.target.value))}
+    >
+      <option value="">👤 Main profile</option>
+      {profiles.map((p) => (
+        <option key={p.id} value={p.id}>
+          👤 {p.name}
+        </option>
+      ))}
+      <option value={ADD_PROFILE}>+ Add a profile…</option>
+    </select>
+  );
+}
 
 /** The chain tracker keeps its data in the Worker's D1, so it needs the private site. */
 export function ChainsNeedServer() {
@@ -149,6 +177,50 @@ export function App() {
   const [lastReview, setLastReview] = useState<string | undefined>();
   const isPhone = useIsPhone();
   const [forceDesktop, setForceDesktop] = useState(readForceDesktop);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profileId, setProfileId] = useState(activeProfileId);
+  const [guestRides, setGuestRides] = useState<GuestRide[]>([]);
+  /** the guest profile riding in this browser, or null for the owner */
+  const guest = profiles.find((p) => p.id === profileId) ?? null;
+  /** settings of whoever is riding */
+  const rider = guest?.settings ?? settings;
+
+  const refreshProfiles = useCallback(async () => {
+    const ps = await listProfiles();
+    setProfiles(ps);
+    const id = activeProfileId();
+    // the active profile was deleted (maybe in another browser): back to the owner
+    if (id && !ps.some((p) => p.id === id)) {
+      setActiveProfileId('');
+      setProfileId('');
+    }
+    setGuestRides(id ? await listGuestRides(id) : []);
+  }, []);
+
+  function switchProfile(id: string) {
+    setActiveProfileId(id);
+    setProfileId(id);
+    setSummary(null);
+    setEditing(undefined);
+    setSelected('free');
+    if (!GUEST_TABS.includes(tab)) setTab('ride');
+    void listGuestRides(id).then(setGuestRides);
+  }
+  async function addProfile() {
+    const name = prompt('Name for the new profile (e.g. who will ride):')?.trim();
+    if (!name) return;
+    const p = newProfile(name, settings);
+    setProfiles(await upsertProfile(p));
+    switchProfile(p.id);
+    setTab('settings');
+    setNotice(`Added ${p.name}'s profile. Set ${p.name}'s FTP and weight below, then pick a workout on Ride. Rides here don't count toward the main profile.`);
+  }
+  async function deleteProfile(p: Profile) {
+    if (!confirm(`Delete ${p.name}'s profile and all of ${p.name}'s rides?`)) return;
+    switchProfile('');
+    setProfiles(await removeProfile(p.id));
+    setNotice(`Deleted ${p.name}'s profile.`);
+  }
 
   const refresh = useCallback(async () => {
     setWorkouts(await listWorkouts());
@@ -174,7 +246,7 @@ export function App() {
   // today's planned workout is the default pick on the Ride tab
   const preselected = useRef(false);
   useEffect(() => {
-    if (preselected.current || !calendar.length) return;
+    if (preselected.current || !calendar.length || activeProfileId()) return;
     preselected.current = true;
     const first = calendar.filter((c) => c.date === today() && c.status === 'planned').sort((x, y) => (x.order ?? 0) - (y.order ?? 0))[0];
     if (first) setSelected((cur) => (cur === 'free' ? `cal:${first.id}` : cur));
@@ -199,8 +271,9 @@ export function App() {
         setSettings(await loadSettings());
         setStrava(await loadStrava());
         await refresh();
+        await refreshProfiles();
       }),
-    [refresh],
+    [refresh, refreshProfiles],
   );
 
   useEffect(() => {
@@ -241,6 +314,7 @@ export function App() {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (tz && (await getFlag('timezone')) !== tz) await setFlag('timezone', tz);
       await refresh();
+      await refreshProfiles();
       // pick up new Strava activities in the background
       if (canReadActivities(sc)) {
         importStravaActivities()
@@ -251,7 +325,7 @@ export function App() {
           .catch((e) => console.warn('Strava streams', e));
       }
     })();
-  }, [refresh]);
+  }, [refresh, refreshProfiles]);
 
   // live readouts on the home screen
   useEffect(() => {
@@ -324,6 +398,10 @@ export function App() {
     return item;
   }
 
+  // the trainer asks for the rider's weight during the ride; follow profile switches
+  const riderRef = useRef(rider);
+  riderRef.current = rider;
+
   const routes = useMemo(() => ROUTE_PRESETS.map((p) => ({ p, r: generateRoute(p.id, 1) })), []);
 
   /** Closing the picker without choosing a device: Chrome reports "User cancelled". */
@@ -334,7 +412,7 @@ export function App() {
     setPairHelp(null);
     try {
       trainer?.disconnect();
-      const t = await pairTrainer(() => settings.riderKg, setTrainerState, showAll);
+      const t = await pairTrainer(() => riderRef.current.riderKg, setTrainerState, showAll);
       setTrainer(t);
     } catch (e) {
       if (isCancel(e)) setPairHelp('trainer');
@@ -371,14 +449,14 @@ export function App() {
       setTab('ride');
       return;
     }
-    const planned = workoutId.startsWith('cal:') ? calendar.find((c) => `cal:${c.id}` === workoutId) : undefined;
+    const planned = !guest && workoutId.startsWith('cal:') ? calendar.find((c) => `cal:${c.id}` === workoutId) : undefined;
     const sw = workouts.find((w) => w.id === workoutId);
     // portal run: start somewhere random, then every interval gate is a portal
     const portalSeed = route === 'portal' ? Math.floor(Math.random() * 2 ** 31) : undefined;
     const s = new RideSession({
       trainer,
       hrm,
-      settings,
+      settings: rider,
       workout: planned?.workout ?? sw?.workout,
       routePreset: route === 'portal' ? ROUTE_PRESETS[Math.floor(Math.random() * ROUTE_PRESETS.length)].id : route,
       routeSeed: route === 'portal' ? 1 + Math.floor(Math.random() * 1e6) : 1,
@@ -395,25 +473,44 @@ export function App() {
   const sendToStrava = useCallback((ride: RideRecord, opts: { hidden: boolean }) => void uploadRide(ride, opts, showRide), [showRide]);
   const rename = useCallback(
     async (ride: RideRecord, name: string) => {
+      if (profileId) {
+        const next = { ...ride, name };
+        await saveGuestRide(profileId, next);
+        setSummary((cur) => (cur && cur.id === next.id ? next : cur));
+        setGuestRides(await listGuestRides(profileId));
+        return undefined;
+      }
       const res = await renameRide(ride, name);
       showRide(res.ride);
       return res.stravaError;
     },
-    [showRide],
+    [showRide, profileId],
   );
   const removeRide = useCallback(
     async (ride: RideRecord) => {
+      if (profileId) {
+        await deleteGuestRide(ride.id);
+        setSummary(null);
+        setGuestRides(await listGuestRides(profileId));
+        return;
+      }
       await deleteRide(ride.id);
       setSummary(null);
       void refresh();
     },
-    [refresh],
+    [refresh, profileId],
   );
 
   async function endRide() {
     if (!session) return;
     const rec = session.finish();
-    if (rec.samples.length > 10) {
+    if (rec.samples.length > 10 && guest) {
+      // a guest's ride: kept apart from the owner's rides, stats and calendar
+      await saveGuestRide(guest.id, rec);
+      await saveRidePhotos(rec.id, orderedPhotos(session.photos)).catch(() => {});
+      setSummary(rec);
+      setGuestRides(await listGuestRides(guest.id));
+    } else if (rec.samples.length > 10) {
       await saveRide(rec);
       await saveRidePhotos(rec.id, orderedPhotos(session.photos)).catch(() => {});
       setSummary(rec);
@@ -427,6 +524,12 @@ export function App() {
   }
 
   async function updateSettings(s: Settings) {
+    if (guest) {
+      const p = { ...guest, settings: s };
+      setProfiles((ps) => ps.map((x) => (x.id === p.id ? p : x)));
+      await upsertProfile(p);
+      return;
+    }
     const next = withRiderHistory(settings, s, dayKey(Date.now()));
     setSettings(next);
     await saveSettings(next);
@@ -449,7 +552,7 @@ export function App() {
     </>
   );
 
-  if (isPhone && !forceDesktop && !session) {
+  if (isPhone && !forceDesktop && !session && !guest) {
     return (
       <>
         <MobileApp
@@ -494,20 +597,22 @@ export function App() {
     );
   }
 
-  if (session) return <RideScreen session={session} settings={settings} onEnd={endRide} onSettingsChange={updateSettings} />;
+  if (session) return <RideScreen session={session} settings={rider} onEnd={endRide} onSettingsChange={updateSettings} />;
 
-  const todays = calendar.filter((c) => c.date === today() && c.status === 'planned').sort((x, y) => (x.order ?? 0) - (y.order ?? 0));
-  const selPlanned = calendar.find((c) => `cal:${c.id}` === selected);
+  const todays = guest ? [] : calendar.filter((c) => c.date === today() && c.status === 'planned').sort((x, y) => (x.order ?? 0) - (y.order ?? 0));
+  const selPlanned = guest ? undefined : calendar.find((c) => `cal:${c.id}` === selected);
   const sel = selPlanned ? { id: selected, workout: selPlanned.workout } : workouts.find((w) => w.id === selected);
   const selIv = sel ? flatten(sel.workout) : [];
-  const selStats = sel ? plannedStats(selIv, settings.ftp) : null;
+  const selStats = sel ? plannedStats(selIv, rider.ftp) : null;
+  const tabs = guest ? GUEST_TABS : TABS;
 
   return (
     <div className="app">
       <header className="topbar">
         <div className="brand">🚴 RideBox</div>
+        <ProfileSwitcher profiles={profiles} active={guest ? guest.id : ''} onSwitch={switchProfile} onAdd={() => void addProfile()} />
         <nav>
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <button
               key={t}
               className={tab === t && !summary && editing === undefined ? 'active' : ''}
@@ -588,19 +693,25 @@ export function App() {
       {summary ? (
         <Summary
           ride={summary}
-          settings={settings}
-          stravaConnected={isConnected(strava)}
+          settings={rider}
+          simple={!!guest}
+          stravaConnected={!guest && isConnected(strava)}
           onStravaUpload={sendToStrava}
           onRename={rename}
           onDelete={removeRide}
           onClose={() => setSummary(null)}
           onFeel={async (r, feel) => {
             const next = { ...r, feel };
+            if (guest) {
+              await saveGuestRide(guest.id, next);
+              setSummary(next);
+              return;
+            }
             await saveRide(next);
             showRide(next);
           }}
         >
-          {(() => {
+          {!guest && (() => {
             const ev = levelHistory.find((h) => h.name === summary.name && h.date === today() && h.after !== h.before);
             return ev ? (
               <div className="banner">
@@ -609,7 +720,7 @@ export function App() {
               </div>
             ) : null;
           })()}
-          {coachOn && activePlan && summary.startTime > Date.now() - 2 * 86_400_000 && (
+          {!guest && coachOn && activePlan && summary.startTime > Date.now() - 2 * 86_400_000 && (
             <div className="card row space">
               <span className="muted small">Let the coach adjust your next two weeks based on this ride.</span>
               <button onClick={() => setAdapt({ reason: 'after_ride', from: today(), to: addDays(today(), 13) })}>Review my plan</button>
@@ -619,7 +730,7 @@ export function App() {
       ) : editing !== undefined ? (
         <Builder
           initial={editing}
-          ftp={settings.ftp}
+          ftp={rider.ftp}
           onDone={() => {
             setEditing(undefined);
             void refresh();
@@ -627,7 +738,12 @@ export function App() {
         />
       ) : tab === 'ride' ? (
         <div className="page">
-          {coachOn && (
+          {guest && (
+            <div className="banner">
+              Riding as <b>{guest.name}</b> (FTP {guest.settings.ftp} W). Rides are saved to {guest.name}&apos;s history and don&apos;t touch the main profile&apos;s stats or plan.
+            </div>
+          )}
+          {coachOn && !guest && (
             <TodayCard
               state={coachState}
               onRide={async (w, reason) => {
@@ -649,14 +765,14 @@ export function App() {
                   {[...todays, ...(selPlanned && !todays.includes(selPlanned) ? [selPlanned] : [])].map((c) => (
                     <option key={c.id} value={`cal:${c.id}`}>
                       {c.date === today() ? 'Today: ' : `${c.date}: `}
-                      {c.workout.name} ({formatDuration(plannedStats(flatten(c.workout), settings.ftp).duration)})
+                      {c.workout.name} ({formatDuration(plannedStats(flatten(c.workout), rider.ftp).duration)})
                     </option>
                   ))}
                 </optgroup>
               )}
               {workouts.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.workout.name} ({formatDuration(plannedStats(flatten(w.workout), settings.ftp).duration)})
+                  {w.workout.name} ({formatDuration(plannedStats(flatten(w.workout), rider.ftp).duration)})
                 </option>
               ))}
             </select>
@@ -665,9 +781,9 @@ export function App() {
           {sel && selStats && (
             <div className="card">
               <div className="muted small">
-                {formatDuration(selStats.duration)} · TSS {Math.round(selStats.tss)} · IF {selStats.if.toFixed(2)} · FTP {settings.ftp} W
+                {formatDuration(selStats.duration)} · TSS {Math.round(selStats.tss)} · IF {selStats.if.toFixed(2)} · FTP {rider.ftp} W
               </div>
-              <WorkoutChart intervals={selIv} ftp={settings.ftp} height={90} />
+              <WorkoutChart intervals={selIv} ftp={rider.ftp} height={90} />
               {sel.workout.description && <div className="muted small desc">{sel.workout.description}</div>}
             </div>
           )}
@@ -725,7 +841,7 @@ export function App() {
                   <img className="route-thumb" src={ROUTE_IMAGES[p.id]} alt="" loading="lazy" />
                   <div className="card-title">{p.name}</div>
                   <div className="muted small">
-                    {fmtDist(r.length, settings)} {distUnit(settings)} · {fmtElev(r.totalClimb, settings)} {elevUnit(settings)} · {p.description}
+                    {fmtDist(r.length, rider)} {distUnit(rider)} · {fmtElev(r.totalClimb, rider)} {elevUnit(rider)} · {p.description}
                   </div>
                   <RouteProfile r={r} />
                   {route === p.id && (
@@ -755,8 +871,9 @@ export function App() {
       ) : tab === 'workouts' ? (
         <Library
           workouts={workouts}
-          ftp={settings.ftp}
-          levels={levels}
+          ftp={rider.ftp}
+          levels={guest ? NO_LEVELS : levels}
+          readOnly={!!guest}
           onChange={refresh}
           onEdit={(w) => setEditing(w)}
           onRide={(w) => {
@@ -832,6 +949,43 @@ export function App() {
         </Fitness>
       ) : tab === 'efforts' ? (
         <BestEfforts rides={rides} acts={acts} settings={settings} stravaReady={canReadActivities(strava)} onImported={refresh} />
+      ) : guest && tab === 'history' ? (
+        <History
+          title={`${guest.name}'s rides`}
+          rides={guestRides}
+          settings={rider}
+          stravaConnected={false}
+          onOpen={setSummary}
+          onDelete={async (r) => deleteGuestRide(r.id)}
+          onChange={() => void listGuestRides(guest.id).then(setGuestRides)}
+        />
+      ) : guest ? (
+        <SettingsPage riderOnly settings={rider} onSave={updateSettings} strava={strava} onStravaChange={setStrava}>
+          <h2>Profile</h2>
+          <div className="card">
+            <div className="row space">
+              <span>
+                <b>{guest.name}</b>
+                <span className="muted small"> · {guestRides.length} ride{guestRides.length === 1 ? '' : 's'}</span>
+              </span>
+              <span className="row">
+                <button
+                  onClick={async () => {
+                    const name = prompt('Profile name:', guest.name)?.trim();
+                    if (name) setProfiles(await upsertProfile({ ...guest, name }));
+                  }}
+                >
+                  Rename
+                </button>
+                <button className="danger-text" onClick={() => void deleteProfile(guest)}>Delete profile</button>
+              </span>
+            </div>
+            <p className="muted small">
+              {guest.name}&apos;s settings and rides are separate from the main profile: they never change its fitness, levels, best efforts, calendar or plan.
+              Workouts come from the shared library. Rides can be downloaded as .fit (or sent to Garmin Connect) from the ride summary.
+            </p>
+          </div>
+        </SettingsPage>
       ) : tab === 'history' ? (
         <History rides={rides} settings={settings} stravaConnected={isConnected(strava)} onOpen={setSummary} onChange={refresh} />
       ) : tab === 'chains' ? (
