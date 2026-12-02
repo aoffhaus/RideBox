@@ -66,18 +66,18 @@ const encoder = new TextEncoder();
 const sse = (e: CoachEvent) => encoder.encode(`data: ${JSON.stringify(e)}\n\n`);
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-async function usedToday(env: CoachEnv): Promise<{ day: string; requests: number }> {
+async function usedToday(env: CoachEnv, uid: string): Promise<{ day: string; requests: number }> {
   const day = new Date().toISOString().slice(0, 10);
-  const row = await env.DB.prepare('SELECT requests FROM coach_usage WHERE day = ?').bind(day).first<{ requests: number }>();
+  const row = await env.DB.prepare('SELECT requests FROM coach_usage WHERE user_id = ? AND day = ?').bind(uid, day).first<{ requests: number }>();
   return { day, requests: row?.requests ?? 0 };
 }
 
-async function record(env: CoachEnv, day: string, input: number, output: number) {
+async function record(env: CoachEnv, uid: string, day: string, input: number, output: number) {
   await env.DB.prepare(
-    `INSERT INTO coach_usage (day, requests, input_tokens, output_tokens) VALUES (?, 1, ?, ?)
-     ON CONFLICT (day) DO UPDATE SET requests = requests + 1, input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens`,
+    `INSERT INTO coach_usage (user_id, day, requests, input_tokens, output_tokens) VALUES (?, ?, 1, ?, ?)
+     ON CONFLICT (user_id, day) DO UPDATE SET requests = requests + 1, input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens`,
   )
-    .bind(day, input, output)
+    .bind(uid, day, input, output)
     .run();
 }
 
@@ -100,13 +100,13 @@ export function validRequest(kind: string, body: unknown): body is CoachRequest 
   return b.kind === kind && !!b.context && typeof b.context === 'object' && !!b.input && typeof b.input === 'object';
 }
 
-export async function coach(env: CoachEnv, req: Request, kind: string, ctx: ExecutionContext): Promise<Response> {
+export async function coach(env: CoachEnv, req: Request, kind: string, ctx: ExecutionContext, uid: string): Promise<Response> {
   if (!env.ANTHROPIC_API_KEY) return json({ error: 'The coach needs an Anthropic API key: run `npx wrangler secret put ANTHROPIC_API_KEY`.' }, 503);
   const body = await req.json().catch(() => null);
   if (!validRequest(kind, body)) return json({ error: 'Bad coach request.' }, 400);
   if (JSON.stringify(body).length > 400_000) return json({ error: 'Too much context.' }, 413);
   const limit = Number(env.COACH_DAILY_LIMIT ?? 40) || 40;
-  const { day, requests } = await usedToday(env);
+  const { day, requests } = await usedToday(env, uid);
   if (requests >= limit) return json({ error: `Daily coach limit reached (${limit} requests). It resets at midnight UTC; raise COACH_DAILY_LIMIT in wrangler.jsonc if you need more.` }, 429);
 
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, baseURL: env.ANTHROPIC_BASE_URL || undefined, timeout: 15 * 60_000, maxRetries: 2 });
@@ -147,7 +147,7 @@ export async function coach(env: CoachEnv, req: Request, kind: string, ctx: Exec
       }
       const msg = await stream.finalMessage();
       const u = msg.usage;
-      await record(env, day, (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), u.output_tokens ?? 0);
+      await record(env, uid, day, (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), u.output_tokens ?? 0);
       if (msg.stop_reason === 'refusal') throw new Error('Claude declined this request. Try rephrasing your goal or notes.');
       if (msg.stop_reason === 'max_tokens') throw new Error('The answer was too long and got cut off. Try a shorter plan or fewer detailed weeks.');
       const text = msg.content

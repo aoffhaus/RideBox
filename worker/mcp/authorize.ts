@@ -1,9 +1,9 @@
 // The connector's sign-in page (/authorize).
 //
-// Claude sends the rider here when they click Connect. Cloudflare Access sits in
-// front of this path like the rest of the site, and the Worker has already
-// checked the Access sign-in (and ALLOWED_EMAILS) before this runs, so the page
-// only has to show who is asking and get an explicit Allow.
+// Claude sends the rider here when they click Connect. The Worker has already
+// made sure they are signed in to RideBox (sending them to the sign-in screen
+// and back if not), so the page only has to show who is asking and get an
+// explicit Allow. The grant is tied to that rider's account.
 
 import { AuthorizationError, CimdFetchError, type ConsentDescription, type OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 
@@ -60,8 +60,8 @@ function errorPage(message: string, status = 400) {
   return page('RideBox connection', `<h1>🚴 Couldn’t connect</h1><p>${esc(message)}</p><p class="muted">Start connecting again from Claude.</p>`, status);
 }
 
-/** GET / POST /authorize for the rider signed in as `email` (already checked by verifyAccess). */
-export async function authorize(req: Request, oauth: OAuthHelpers, email: string): Promise<Response> {
+/** GET / POST /authorize for the signed-in rider `uid` (`email` is shown on the page). */
+export async function authorize(req: Request, oauth: OAuthHelpers, email: string, uid: string): Promise<Response> {
   try {
     if (req.method === 'GET') {
       const request = await oauth.parseAuthRequest(req);
@@ -79,10 +79,10 @@ export async function authorize(req: Request, oauth: OAuthHelpers, email: string
       const approved = await oauth.approveConsent(req, handle, { scope: SCOPES_SUPPORTED });
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request, // from storage, not from the form
-        userId: email,
+        userId: uid,
         metadata: { label: 'RideBox connector' },
         scope: approved.request.scope,
-        props: { email },
+        props: { email, userId: uid },
       });
       approved.headers.set('Location', redirectTo);
       return new Response(null, { status: 302, headers: approved.headers });

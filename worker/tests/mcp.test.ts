@@ -138,14 +138,14 @@ async function seeded() {
     calendar: [['c1', { id: 'c1', date: '2099-01-05', workout: ss, status: 'planned', origin: 'plan', createdAt: 1 }]],
     plans: [['p1', { id: 'p1', name: 'Build', goal: 'Fondo', start: '2099-01-01', end: '2099-03-01', phases: [{ name: 'Base', start: '2099-01-01', end: '2099-02-01', focus: '' }], createdAt: 1, active: true }]],
   };
-  for (const [store, rows] of Object.entries(docs)) for (const [id, v] of rows) await writeDoc(db, { store, id, updated_at: 1, json: JSON.stringify(v) });
+  for (const [store, rows] of Object.entries(docs)) for (const [id, v] of rows) await writeDoc(db, 'owner', { store, id, updated_at: 1, json: JSON.stringify(v) });
   return db;
 }
 
 async function tool(db: D1Database, name: string, args: Record<string, unknown> = {}) {
   const t = TOOLS.find((x) => x.name === name)!;
   let data: ReturnType<typeof loadRiderData> | null = null;
-  const ctx: ToolCtx = { db, data: () => (data ??= loadRiderData(db)) };
+  const ctx: ToolCtx = { db, uid: 'owner', data: () => (data ??= loadRiderData(db, 'owner')) };
   return t.run(validateArgs(t.inputSchema, args), ctx) as Promise<any>;
 }
 
@@ -198,8 +198,8 @@ describe('connector tools', () => {
   it('stamps writes after the stored copy so a fast browser clock can’t make them lose', async () => {
     const db = await seeded();
     const future = Date.now() + 60_000;
-    await writeDoc(db, { store: 'calendar', id: 'c1', updated_at: future, json: JSON.stringify({ id: 'c1' }) });
-    await saveChanges(db, 't', 's', [{ store: 'calendar', id: 'c1', value: { id: 'c1', note: 'x' } }]);
+    await writeDoc(db, 'owner', { store: 'calendar', id: 'c1', updated_at: future, json: JSON.stringify({ id: 'c1' }) });
+    await saveChanges(db, 'owner', 't', 's', [{ store: 'calendar', id: 'c1', value: { id: 'c1', note: 'x' } }]);
     const r = await db.prepare("SELECT updated_at, json FROM docs WHERE store = 'calendar' AND id = 'c1'").first<{ updated_at: number; json: string }>();
     expect(r!.updated_at).toBe(future + 1);
     expect(JSON.parse(r!.json).note).toBe('x');
@@ -216,11 +216,15 @@ describe('ride index', () => {
 });
 
 describe('MCP endpoint', () => {
-  it('refuses tokens for emails no longer allowed', async () => {
+  it('serves grants for existing accounts only, including old email-only grants', async () => {
     const db = await fakeD1();
+    await db.prepare(`INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('owner', 'Me', 'me@x.com', 1, 0, 0)`).run();
     const req = post({ jsonrpc: '2.0', id: 1, method: 'ping' });
-    const ctx = (email: string) => ({ props: { email }, waitUntil() {}, passThroughOnException() {} }) as unknown as ExecutionContext;
-    expect((await mcpApiHandler.fetch(req.clone(), { DB: db, ALLOWED_EMAILS: 'me@x.com' }, ctx('other@x.com'))).status).toBe(403);
-    expect((await mcpApiHandler.fetch(req, { DB: db, ALLOWED_EMAILS: 'Me@X.com' }, ctx('me@x.com'))).status).toBe(200);
+    const ctx = (props: object) => ({ props, waitUntil() {}, passThroughOnException() {} }) as unknown as ExecutionContext;
+    const call = async (props: object) => (await mcpApiHandler.fetch(req.clone(), { DB: db }, ctx(props))).status;
+    expect(await call({ email: 'me@x.com', userId: 'owner' })).toBe(200);
+    expect(await call({ email: 'Me@X.com' })).toBe(200);
+    expect(await call({ email: 'other@x.com' })).toBe(403);
+    expect(await call({ email: 'me@x.com', userId: 'gone' })).toBe(403);
   });
 });

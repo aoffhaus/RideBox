@@ -2,7 +2,7 @@
 
 A free, personal indoor-training app for **Chrome on macOS**. It connects to a **Wahoo KICKR Core** (or any FTMS smart trainer) and a **Bluetooth heart-rate strap**. You ride structured workouts in **ERG mode** on a generated 3D road, chasing **arches** that mark the end of each interval, or free-ride with the trainer simulating the hills.
 
-There are no social features or game mechanics. RideBox runs on your own private Cloudflare site: only you can sign in (Cloudflare Access), and your rides, workouts, calendar and settings sync across every browser you use. You can upload finished rides to Strava with one click.
+There are no social features or game mechanics. RideBox runs on your own Cloudflare site with invite-only accounts: each rider signs in with Google or a username and password, has their own rides, workouts, calendar and settings (synced across every browser they use), and uploads finished rides to their own Strava with one click.
 
 ## Using it
 
@@ -47,7 +47,7 @@ Pick **+ Add a profile…** from the profile menu next to the RideBox logo, give
 On your private Cloudflare site, Strava is held by the server: your Strava API app's secret is a Worker secret, the Worker keeps your Strava sign-in, and the browser never sees either. One-time setup:
 
 1. Go to [strava.com/settings/api](https://www.strava.com/settings/api) and create an app (any name, category and website).
-2. Set **Authorization Callback Domain** to your RideBox host, e.g. `ridebox.<you>.workers.dev`.
+2. Set **Authorization Callback Domain** to `ridebox.cc` (your RideBox host).
 3. In the Cloudflare dashboard → Workers & Pages → **ridebox** → Settings → Variables and Secrets, add the secrets `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET` from that Strava page.
 4. In RideBox **Settings → Strava**, click **Connect Strava** and allow uploads and reading your activities.
 
@@ -93,15 +93,9 @@ Dates use your time zone: the app saves it the first time it opens after this up
 
 **One-time setup** (after deploying):
 
-1. **Let Claude reach the connector's endpoints past Cloudflare Access.** Claude's servers call these, not your browser, so they use OAuth tokens instead of an Access sign-in. In the Cloudflare dashboard → **Zero Trust** → **Access controls** → **Applications** → **Create new application** → **Self-hosted**. Name it something like *RideBox connector (public)* and add three public hostnames. For each one set **Subdomain** to `ridebox` (the Worker's name), **Domain** to `<your-subdomain>.workers.dev`, and **Path** to one of these (lowercase, exactly as written):
-   - `mcp`
-   - `oauth/*`
-   - `.well-known/*`
+**Connecting** (each rider connects their own): claude.ai → **Settings** → **Connectors** → **Add custom connector**. Name it *RideBox*, and set the URL to `https://ridebox.cc/mcp`. Click **Connect**: sign in to RideBox if asked, see which app is asking, and click **Allow**. Turn it on in a chat from the tools menu.
 
-   Give it one policy: **Action: Bypass**, **Include: Everyone**. Leave the main RideBox Access application as it is, so `/authorize` (the page where you approve Claude) and the rest of the site still need your Access sign-in. If you protect the Worker from its **Access** tab (*Protect this Worker*) instead of the workers.dev hostname, add the bypass there in the same way.
-2. **Add the connector in Claude:** claude.ai → **Settings** → **Connectors** → **Add custom connector**. Name it *RideBox*, and set the URL to `https://ridebox.<your-subdomain>.workers.dev/mcp`. Click **Connect**: you sign in through Cloudflare Access as usual, see which app is asking, and click **Allow**. Turn it on in a chat from the tools menu.
-
-No new secrets are needed: the connector uses the existing `ALLOWED_EMAILS` (removing your email there cuts it off at once) and keeps its sign-ins in D1 (migration `0005_mcp.sql`, applied by the deploy). A connection lasts as long as you use it at least every 60 days. To disconnect, remove the connector in Claude.
+The connector only sees the account that approved it, and removing that account cuts it off at once. Its sign-ins live in D1 (migration `0005_mcp.sql`). A connection lasts as long as you use it at least every 60 days. To disconnect, remove the connector in Claude.
 
 ## Getting workouts in
 
@@ -171,27 +165,33 @@ npm run build
 
 Every push to `main` runs the tests and deploys to Cloudflare via `.github/workflows/deploy.yml` (once the repo secrets below are set).
 
-To run the full private site locally (Worker, sync API, local database), put `DEV_NO_AUTH=1` in a `.dev.vars` file (git-ignored; it only works on localhost) and run `npm run worker:dev` → http://localhost:8787.
+To run the full site locally (Worker, sync API, local database), put `DEV_NO_AUTH=1` in a `.dev.vars` file (git-ignored; it only works on localhost, where every request is the owner) and run `npm run worker:dev` → http://localhost:8787. To try real sign-in locally, leave `DEV_NO_AUTH` out and put `BETTER_AUTH_SECRET`, `OWNER_EMAIL` and (for Google) `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in `.dev.vars`.
 
-## Hosting on Cloudflare (private, password-protected)
+## Hosting on Cloudflare (accounts and sign-in)
 
-RideBox is served by a Cloudflare Worker (`worker/`) with a D1 database for sync (large rides are stored in chunks). **Cloudflare Access** puts a login screen in front of the entire site, so nobody else can see your rides or workouts or use your Claude and Strava connections. As a second line of defense the Worker checks the Access sign-in on every request and serves nothing if Access isn't set up (it fails closed). The only exceptions are the Claude connector's OAuth and `/mcp` endpoints, which require their own OAuth tokens instead (see *Claude connector*).
+RideBox is served by a Cloudflare Worker (`worker/`) at **https://ridebox.cc**, with a D1 database for accounts and sync (large rides are stored in chunks). Riders sign in with **RideBox accounts** (Better Auth, running inside the Worker on D1): Google, or a username/email and password. Accounts are **invite-only**. The owner (`OWNER_EMAIL`) creates their account by signing in with Google, which takes over the data from before accounts existed. They then invite riders from **Settings → Riders**. Every API call needs a session and only reads or writes that rider's rows. The app's files and sign-in screen are public; they hold no data. The Claude connector's OAuth and `/mcp` endpoints use their own OAuth tokens (see *Claude connector*).
 
 One-time setup:
 
-1. **Cloudflare account** with your domain added (any domain you own; the free plan is fine).
+1. **Cloudflare account** with the `ridebox.cc` zone in it (the free plan is fine).
 2. **Create the database** (from this repo, after `npm install`):
    ```bash
    npx wrangler login
    npx wrangler d1 create ridebox          # paste the printed database_id into wrangler.jsonc
    ```
-3. **Deploy once:** `npm run deploy`. The site is served at `ridebox.<your-subdomain>.workers.dev` (preview URLs are off in `wrangler.jsonc`). You can add a custom domain later under Workers & Pages → **ridebox** → Settings → Domains & Routes; protect it with Access too.
-4. **Turn on Cloudflare Access:** Workers & Pages → **ridebox** → Settings → Domains & Routes → workers.dev → **Enable Cloudflare Access** (or Zero Trust → Access → Applications → Add → *Self-hosted* for a custom domain). Allow only yourself (your account, or Include → Emails → your email) and set the session to about a month so you don't sign in before every ride. Copy the application's **Audience (AUD) tag**, and note your team domain (`<team>.cloudflareaccess.com`, under Zero Trust → Settings).
+3. **Google sign-in:** Google Cloud Console → APIs & Services.
+   - **OAuth consent screen:** External, scopes `openid`, `email`, `profile`, then **Publish app**. These scopes need no Google review; in *Testing* mode, only test users you list can sign in.
+   - **Credentials → Create credentials → OAuth client ID → Web application:**
+     - Authorized JavaScript origin: `https://ridebox.cc`
+     - Redirect URI: `https://ridebox.cc/api/auth/callback/google`
+     - Optionally add the same two for `http://localhost:8787`, for local testing.
+4. **Deploy once:** `npm run deploy`, then attach `ridebox.cc` under Workers & Pages → **ridebox** → Settings → Domains & Routes → **Add → Custom domain**. The `ridebox.<you>.workers.dev` address keeps serving the same app, for networks that block new domains. Add it to the Google OAuth client as a second origin and redirect URI so Google sign-in works there too. Connecting Strava works only on ridebox.cc, because Strava allows one callback domain; uploads work on both.
 5. **Secrets** (never committed):
    ```bash
-   npx wrangler secret put ACCESS_TEAM_DOMAIN   # e.g. yourteam.cloudflareaccess.com
-   npx wrangler secret put ACCESS_AUD           # the AUD tag from step 4
-   npx wrangler secret put ALLOWED_EMAILS       # your email (comma-separate to add more)
+   npx wrangler secret put BETTER_AUTH_SECRET   # random, e.g. `openssl rand -base64 32`
+   npx wrangler secret put OWNER_EMAIL          # your Google account's email
+   npx wrangler secret put GOOGLE_CLIENT_ID     # from step 3
+   npx wrangler secret put GOOGLE_CLIENT_SECRET
    npx wrangler secret put ANTHROPIC_API_KEY    # for the Claude coach
    npx wrangler secret put STRAVA_CLIENT_ID     # see "Strava upload"
    npx wrangler secret put STRAVA_CLIENT_SECRET
@@ -201,9 +201,13 @@ One-time setup:
    - Open the old GitHub Pages site → **Settings → Backup & moving → Download backup**.
    - Open your private RideBox site → **Settings → Load backup…** and pick that file. It syncs up right away.
    - GitHub → Settings → Pages → *Unpublish site*, then add the repo variable `PAGES_RETIRED` = `true` (Settings → Secrets and variables → Actions → Variables) so the workflow stops publishing it.
-   - Change your Strava API app's callback domain to your private site's host (e.g. `ridebox.<you>.workers.dev`) and reconnect Strava in RideBox Settings.
+   - Change your Strava API app's callback domain to `ridebox.cc` and reconnect Strava in RideBox Settings.
 
-After that, every browser you sign in from pulls the same data. Every other browser then pulls the same data. The **✓ Synced** chip at the top right shows the sync state; click it to sync now.
+After that, every browser you sign in from pulls the same data.
+
+**Changing the domain later:** nothing in the code depends on the hostname except `CANONICAL_HOST` (`worker/app.ts`); attach the new custom domain in the dashboard. Add the new origin and callback to the Google OAuth client (it can list several), and point the Strava app's callback domain at it. Riders sign in again on the new address and re-add the Claude connector with the new `/mcp` URL. Accounts, passwords and data are unaffected.
+
+**Riders and Strava:** each rider connects their own Strava (free accounts work). A new Strava API app allows only **one** connected athlete until Strava raises its capacity, which you request through Strava's developer program form. Ask before inviting riders who will connect Strava. The **✓ Synced** chip at the top right shows the sync state; click it to sync now.
 
 Visuals: the world is drawn with **grade exaggeration** (Settings, default 1.8×) so climbs and descents read clearly on screen, like Zwift. It's visual only: trainer resistance, speed and the grade readout use the true gradient.
 

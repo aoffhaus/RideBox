@@ -6,6 +6,7 @@
 // and pushed; pulls apply any remote record whose stamp is newer than ours.
 // Newest write wins, deletes travel as tombstones. When the site isn't served
 // by the Worker (GitHub Pages, `npm run dev`) /api/me fails and sync stays off.
+// Sign-in happens before this starts (src/main.tsx, src/auth/session.ts).
 
 import { SYNCED_STORES, db, dirtyKey, onLocalChange, stampKey, type SyncedStore } from './db';
 
@@ -49,6 +50,11 @@ export function batchBySize<T extends { json?: string }>(docs: T[], maxBytes = 4
   }
   if (cur.length) out.push(cur);
   return out;
+}
+
+/** The session ended (expired, signed out elsewhere, account removed): reload to the sign-in screen. Local changes stay queued. */
+function signedOut() {
+  location.reload();
 }
 
 const keyPathStores = new Set<SyncedStore>(['workouts', 'rides', 'calendar', 'plans', 'strava_acts', 'strava_streams', 'guest_rides']);
@@ -129,6 +135,7 @@ class SyncEngine {
     const changed = new Set<SyncedStore>();
     for (;;) {
       const res = await fetch(`api/sync?since=${cursor}`);
+      if (res.status === 401) signedOut();
       if (!res.ok) throw new Error(`pull ${res.status}`);
       const page = (await res.json()) as { docs: RemoteDoc[]; cursor: number; more: boolean };
       for (const r of page.docs) {
@@ -188,6 +195,7 @@ class SyncEngine {
     }
     for (const batch of batchBySize(docs)) {
       const res = await fetch('api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ docs: batch }) });
+      if (res.status === 401) signedOut();
       if (!res.ok) throw new Error(`push ${res.status}`);
       // clear the queue only for records that weren't written again meanwhile
       for (const doc of batch) {

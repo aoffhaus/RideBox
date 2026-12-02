@@ -868,3 +868,26 @@ a.m-btn { text-decoration: none; }
 .best-efforts.phone .record-chip { flex: none; }
 .best-efforts.phone .seg { flex-wrap: wrap; }
 .m-head-row .seg button { padding: 5px 10px; }
+
+/* sign-in (src/ui/Login.tsx) and account settings (src/ui/Account.tsx) */
+.login { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; }
+.login-card { width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 24px; }
+.login-card h1 { margin: 0 0 12px; font-size: 24px; }
+.login-card form { display: flex; flex-direction: column; gap: 12px; }
+.login-card input { width: 100%; }
+.login-google { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px; background: #fff; color: #1f1f1f; border-color: #dadce0; font-weight: 600; }
+.login-google:hover:not(:disabled) { background: #f2f2f2; border-color: #dadce0; }
+.login-or { display: flex; align-items: center; gap: 10px; color: var(--muted); margin: 16px 0; font-size: 12px; }
+.login-or::before, .login-or::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
+.login-submit { padding: 10px; margin-top: 4px; }
+.login-error { background: #3a1517; border: 1px solid #6b2226; color: #ffb3b0; padding: 8px 12px; border-radius: 8px; }
+.login-notice { background: #13301c; border: 1px solid #23633a; color: #a7f3bf; padding: 8px 12px; border-radius: 8px; }
+.small { font-size: 12px; }
+.row-wrap { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.account-password { margin-top: 12px; align-items: end; }
+.admin form input { flex: 1; min-width: 200px; }
+.admin-link { width: 100%; margin: 6px 0 10px; }
+.admin h3 { margin: 16px 0 6px; font-size: 14px; }
+.admin-list { list-style: none; padding: 0; margin: 0; }
+.admin-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); }
+.admin-list li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
