@@ -2,7 +2,8 @@
 // has already checked the bearer token by the time a request gets here; ctx.props
 // holds what the sign-in page stored: the rider's email.
 
-import { allowedEmails, type AuthEnv } from '../auth';
+import type { AuthEnv } from '../auth';
+import { userIdForEmail } from '../users';
 import { loadRiderData, type RiderData } from './data';
 import { handleMcp } from './protocol';
 import { INSTRUCTIONS, TOOLS, type ToolCtx } from './tools';
@@ -18,8 +19,12 @@ const INFO = { name: 'ridebox', title: 'RideBox', version: '1.0.0', instructions
 export const mcpApiHandler = {
   async fetch(req: Request, env: McpEnv, ctx: ExecutionContext): Promise<Response> {
     // a token stays valid until it expires; re-check the allow list so removing an email cuts access at once
-    const email = String((ctx as ExecutionContext & { props?: { email?: string } }).props?.email ?? '').toLowerCase();
-    if (!email || !allowedEmails(env).includes(email)) {
+    const props = (ctx as ExecutionContext & { props?: { email?: string; userId?: string } }).props;
+    const email = String(props?.email ?? '').toLowerCase();
+    const current = email ? userIdForEmail(env, email) : null;
+    // grants from before multi-user carry only the email; newer ones also name the user, which must still match
+    const uid = current && (!props?.userId || props.userId === current) ? current : null;
+    if (!uid) {
       return new Response(JSON.stringify({ error: 'This account is not allowed.' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
     }
     return handleMcp<ToolCtx>(
@@ -27,7 +32,7 @@ export const mcpApiHandler = {
       TOOLS,
       async () => {
         let data: Promise<RiderData> | null = null;
-        return { db: env.DB, data: () => (data ??= loadRiderData(env.DB, env.RIDER_TIMEZONE)) };
+        return { db: env.DB, uid, data: () => (data ??= loadRiderData(env.DB, uid, env.RIDER_TIMEZONE)) };
       },
       INFO,
     );

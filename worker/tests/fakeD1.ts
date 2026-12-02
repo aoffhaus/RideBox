@@ -2,7 +2,7 @@
 // RideBox migrations applied. Covers the parts of the D1 API the Worker uses:
 // prepare().bind().first() / all() / run().
 
-const MIGRATIONS = ['0001_init.sql', '0002_blob_chunks.sql', '0003_strava_auth.sql', '0004_chain_tracker.sql', '0005_mcp.sql'];
+const MIGRATIONS = ['0001_init.sql', '0002_blob_chunks.sql', '0003_strava_auth.sql', '0004_chain_tracker.sql', '0005_mcp.sql', '0006_multi_user.sql'];
 
 type Row = Record<string, unknown>;
 
@@ -26,7 +26,8 @@ export async function fakeD1(): Promise<D1Database> {
   });
   return {
     prepare: (sql: string) => stmt(sql),
-    batch: async (stmts: { run: () => Promise<unknown> }[]) => Promise.all(stmts.map((s) => s.run())),
+    // like D1: each statement's rows (empty for writes)
+    batch: async (stmts: { all: () => Promise<unknown> }[]) => Promise.all(stmts.map((s) => s.all())),
     exec: async (sql: string) => db.exec(sql),
   } as unknown as D1Database;
 }

@@ -61,7 +61,7 @@ function errorPage(message: string, status = 400) {
 }
 
 /** GET / POST /authorize for the rider signed in as `email` (already checked by verifyAccess). */
-export async function authorize(req: Request, oauth: OAuthHelpers, email: string): Promise<Response> {
+export async function authorize(req: Request, oauth: OAuthHelpers, email: string, uid: string): Promise<Response> {
   try {
     if (req.method === 'GET') {
       const request = await oauth.parseAuthRequest(req);
@@ -79,10 +79,10 @@ export async function authorize(req: Request, oauth: OAuthHelpers, email: string
       const approved = await oauth.approveConsent(req, handle, { scope: SCOPES_SUPPORTED });
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request, // from storage, not from the form
-        userId: email,
+        userId: uid,
         metadata: { label: 'RideBox connector' },
         scope: approved.request.scope,
-        props: { email },
+        props: { email, userId: uid },
       });
       approved.headers.set('Location', redirectTo);
       return new Response(null, { status: 302, headers: approved.headers });

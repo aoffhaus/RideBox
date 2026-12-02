@@ -11,7 +11,8 @@ import { OAuthProvider, type OAuthHelpers } from '@cloudflare/workers-oauth-prov
 import { verifyAccess, type AuthEnv } from './auth';
 import { blob, pull, push, type SyncEnv } from './sync';
 import { coach, type CoachEnv } from './coach';
-import { strava, type StravaEnv } from './strava';
+import { d1Store, strava, type StravaEnv } from './strava';
+import { userIdForEmail } from './users';
 import { CHAIN_API, chainTracker, scheduledChainSync } from './chains';
 import { D1Kv, purgeExpiredKv } from './oauthKv';
 import { authorize, SCOPE, SCOPES_SUPPORTED } from './mcp/authorize';
@@ -35,22 +36,22 @@ function denied(status: number, reason: string, api: boolean) {
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
-async function api(req: Request, env: Env, url: URL, email: string, ctx: ExecutionContext): Promise<Response> {
+async function api(req: Request, env: Env, url: URL, email: string, uid: string, ctx: ExecutionContext): Promise<Response> {
   const route = `${req.method} ${url.pathname}`;
   switch (route) {
     case 'GET /api/me':
       return json({ email });
     case 'GET /api/sync':
-      return pull(env, url);
+      return pull(env, url, uid);
     case 'POST /api/sync':
-      return push(env, req);
+      return push(env, req, uid);
     case 'GET /api/blob':
-      return blob(env, url);
+      return blob(env, url, uid);
   }
   const m = /^POST \/api\/coach\/(plan|adapt|today)$/.exec(route);
-  if (m) return coach(env, req, m[1], ctx);
-  if (url.pathname.startsWith('/api/strava/')) return strava(env, req, url, url.pathname.slice('/api/strava/'.length));
-  if (url.pathname === CHAIN_API || url.pathname.startsWith(`${CHAIN_API}/`)) return chainTracker(req, env, url, email);
+  if (m) return coach(env, req, m[1], ctx, uid);
+  if (url.pathname.startsWith('/api/strava/')) return strava(env, req, url, url.pathname.slice('/api/strava/'.length), d1Store(env.DB, uid));
+  if (url.pathname === CHAIN_API || url.pathname.startsWith(`${CHAIN_API}/`)) return chainTracker(req, env, url, email, uid);
   return json({ error: 'Not found' }, 404);
 }
 
@@ -61,13 +62,15 @@ const app = {
     const isApi = url.pathname.startsWith('/api/');
     const auth = await verifyAccess(req, env);
     if (!auth.ok) return denied(auth.status, auth.reason, isApi);
+    const uid = userIdForEmail(env, auth.email);
+    if (!uid) return denied(403, 'This account is not allowed.', isApi);
     if (url.pathname === '/authorize') {
       if (!env.OAUTH_PROVIDER) return denied(500, 'The Claude connector is not set up.', false);
-      return authorize(req, env.OAUTH_PROVIDER, auth.email);
+      return authorize(req, env.OAUTH_PROVIDER, auth.email, uid);
     }
     if (isApi) {
       try {
-        return await api(req, env, url, auth.email, ctx);
+        return await api(req, env, url, auth.email, uid, ctx);
       } catch (e) {
         console.error(`${req.method} ${url.pathname}`, e);
         return json({ error: 'Server error' }, 500);
