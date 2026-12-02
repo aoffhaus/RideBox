@@ -6,7 +6,7 @@
 // is `app` in worker/app.ts.
 
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
-import { app, CANONICAL_HOST, type Env } from './app';
+import { app, type Env } from './app';
 import { scheduledChainSync } from './chains';
 import { D1Kv, purgeExpiredKv } from './oauthKv';
 import { SCOPE, SCOPES_SUPPORTED } from './mcp/authorize';
@@ -17,7 +17,7 @@ export type { Env } from './app';
 const DAY = 86_400;
 
 // The connector's resource URL has to be absolute, so build one provider per
-// origin the Worker is reached on (normally just ridebox.<account>.workers.dev).
+// origin the Worker is reached on (ridebox.cc and ridebox.<account>.workers.dev).
 const providers = new Map<string, OAuthProvider<Env>>();
 function providerFor(origin: string): OAuthProvider<Env> {
   let p = providers.get(origin);
@@ -67,10 +67,6 @@ function connectorInfoPage(url: URL, res: Response) {
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
-    // the old workers.dev address moves to ridebox.cc; the connector's endpoints stay so existing grants keep working
-    if (url.hostname.endsWith('.workers.dev') && !/^\/(mcp|oauth\/|\.well-known\/)/.test(url.pathname)) {
-      return Response.redirect(`https://${CANONICAL_HOST}${url.pathname}${url.search}`, 301);
-    }
     const res = await providerFor(url.origin).fetch(req, { ...env, OAUTH_KV: new D1Kv(env.DB) }, ctx);
     return res.status === 401 && isBrowserVisit(req, url) ? connectorInfoPage(url, res) : res;
   },

@@ -24,8 +24,14 @@ export interface Env extends AuthEnv, SyncEnv, CoachEnv, StravaEnv, McpEnv {
   OAUTH_PROVIDER?: OAuthHelpers;
 }
 
-/** The app's address. Requests on any other public host (the old workers.dev one) are redirected here. */
+/**
+ * The app's main address. The workers.dev address serves the same app (some
+ * networks block new domains), but Strava allows only one callback domain, so
+ * connecting Strava happens here. Uploads and imports work on either address.
+ */
 export const CANONICAL_HOST = 'ridebox.cc';
+
+const STRAVA_CONNECT_ELSEWHERE = `Connect Strava from https://${CANONICAL_HOST} (Strava only allows one address). Once it's connected, uploads work here too.`;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
@@ -52,6 +58,9 @@ async function api(req: Request, env: Env, url: URL, user: User, ctx: ExecutionC
   }
   const m = /^POST \/api\/coach\/(plan|adapt|today)$/.exec(route);
   if (m) return coach(env, req, m[1], ctx, uid);
+  if (route === 'GET /api/strava/connect' && url.hostname !== CANONICAL_HOST && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+    return Response.redirect(`${url.origin}/?${new URLSearchParams({ strava: 'error', message: STRAVA_CONNECT_ELSEWHERE })}`, 302);
+  }
   if (url.pathname.startsWith('/api/strava/')) return strava(env, req, url, url.pathname.slice('/api/strava/'.length), d1Store(env.DB, uid));
   if (url.pathname.startsWith('/api/admin/')) return admin(env, req, url, url.pathname.slice('/api/admin/'.length), user);
   if (url.pathname === CHAIN_API || url.pathname.startsWith(`${CHAIN_API}/`)) return chainTracker(req, env, url, user.email, uid);

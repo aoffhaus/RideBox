@@ -126,6 +126,18 @@ describe('accounts', () => {
     expect((await call('/api/me', { cookie: rider })).status).toBe(401);
   });
 
+  it('serves the full app on any address, but connects Strava only on ridebox.cc', async () => {
+    const { call, ownerSession } = await setup();
+    const owner = await ownerSession();
+    expect((await call('/api/me', { cookie: owner })).status).toBe(200);
+    const res = await call('/api/strava/connect', { cookie: owner });
+    expect(res.status).toBe(302);
+    const loc = new URL(res.headers.get('Location')!);
+    expect(loc.origin).toBe(ORIGIN);
+    expect(loc.searchParams.get('strava')).toBe('error');
+    expect(loc.searchParams.get('message')).toMatch(/ridebox\.cc/);
+  });
+
   it('sends a signed-out connector sign-in to the login screen and back', async () => {
     const { env, call } = await setup();
     (env as { OAUTH_PROVIDER?: unknown }).OAUTH_PROVIDER = {};

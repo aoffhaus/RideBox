@@ -185,7 +185,7 @@ One-time setup:
      - Authorized JavaScript origin: `https://ridebox.cc`
      - Redirect URI: `https://ridebox.cc/api/auth/callback/google`
      - Optionally add the same two for `http://localhost:8787`, for local testing.
-4. **Deploy once:** `npm run deploy`, then attach `ridebox.cc` under Workers & Pages → **ridebox** → Settings → Domains & Routes → **Add → Custom domain**. Requests to the old `ridebox.<you>.workers.dev` address redirect there.
+4. **Deploy once:** `npm run deploy`, then attach `ridebox.cc` under Workers & Pages → **ridebox** → Settings → Domains & Routes → **Add → Custom domain**. The `ridebox.<you>.workers.dev` address keeps serving the same app, for networks that block new domains. Add it to the Google OAuth client as a second origin and redirect URI so Google sign-in works there too. Connecting Strava works only on ridebox.cc, because Strava allows one callback domain; uploads work on both.
 5. **Secrets** (never committed):
    ```bash
    npx wrangler secret put BETTER_AUTH_SECRET   # random, e.g. `openssl rand -base64 32`

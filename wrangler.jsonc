@@ -9,16 +9,16 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // Served at https://ridebox.cc, a Workers custom domain attached in the dashboard
   // (Workers & Pages → ridebox → Settings → Domains & Routes), so deploys don't need
-  // zone permissions. Riders sign in with RideBox accounts (worker/auth.ts). The old
-  // workers.dev address only redirects to ridebox.cc (worker/index.ts) and can be
-  // turned off once nothing uses it.
+  // zone permissions. Riders sign in with RideBox accounts (worker/auth.ts). The
+  // workers.dev address serves the same app, for networks that block ridebox.cc
+  // (connecting Strava needs ridebox.cc: worker/app.ts CANONICAL_HOST).
   // Preview URLs stay off: they would be extra addresses to protect.
   "workers_dev": true,
   "preview_urls": false,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    // run the Worker before serving any file (the workers.dev redirect, the API routes)
+    // run the Worker before serving any file (the API routes)
     "run_worker_first": true,
     "not_found_handling": "single-page-application"
   },
