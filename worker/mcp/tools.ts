@@ -67,7 +67,7 @@ function derive(d: RiderData): Derived {
     const workouts = d.library.map((w) => w.workout);
     x = {
       workouts,
-      levels: computeLevels(d.rides, d.acts, d.calendar, workouts, d.settings.ftp, d.now, (t) => ftpOn(d.settings, dayKey(t))).levels,
+      levels: computeLevels(d.rides, d.acts, d.calendar, workouts, d.settings.ftp, d.now, (t) => ftpOn(d.settings, dayKey(t)), d.settings.ftpHistory).levels,
       entries: loadEntries(d.rides, d.acts, d.settings.ftp, d.settings.maxHr),
     };
     derivedCache.set(d, x);

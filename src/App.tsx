@@ -346,7 +346,7 @@ export function App() {
     };
   }, [hrm, session]);
   const { levels, history: levelHistory } = useMemo(
-    () => computeLevels(rides, acts, calendar, workouts.map((w) => w.workout), settings.ftp, Date.now(), (t) => ftpOn(settings, dayKey(t))),
+    () => computeLevels(rides, acts, calendar, workouts.map((w) => w.workout), settings.ftp, Date.now(), (t) => ftpOn(settings, dayKey(t)), settings.ftpHistory),
     [rides, acts, calendar, workouts, settings.ftp, settings.ftpHistory],
   );
   // the coach runs in the private Worker, so it's only offered when the site is served from there
@@ -719,7 +719,7 @@ export function App() {
           }}
         >
           {!guest && (() => {
-            const ev = levelHistory.find((h) => h.name === summary.name && h.date === today() && h.after !== h.before);
+            const ev = levelHistory.find((h) => h.kind === 'ride' && h.name === summary.name && h.date === today() && h.after !== h.before);
             return ev ? (
               <div className="banner">
                 {ev.before == null ? `${ZONE_NAMES[ev.zone]} level set to ` : `${ev.after > ev.before ? '⬆' : '⬇'} ${ZONE_NAMES[ev.zone]} level ${ev.before.toFixed(1)} → `}
@@ -897,6 +897,7 @@ export function App() {
           workouts={workouts}
           settings={settings}
           levels={levels}
+          levelHistory={levelHistory}
           onSave={saveCalendar}
           onDelete={deleteCalendar}
           coachPanel={coachOn ? (p, onSwap) => <PlannedCoach key={p.id} state={coachState} planned={p} onSwap={onSwap} /> : undefined}

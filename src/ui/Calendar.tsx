@@ -6,7 +6,7 @@ import { addDays, dayKey, dayStart, loadEntries, periodTotals, today, type LoadE
 import type { DayKey, PlannedWorkout, StravaActivity, TrainingPlan } from '../training/model';
 import { flatten, formatDuration, intervalFtpFraction, plannedStats, zoneFor, type Workout } from '../workout/model';
 import { WorkoutChart } from './WorkoutChart';
-import { rateWorkout, type Levels } from '../training/levels';
+import { ftpChanges, ratingsWhenRidden, rateWorkout, type LevelEvent, type Levels, type RatingWhenRidden } from '../training/levels';
 import { LevelBadge } from './Levels';
 import { ActualDetail } from './ActualDetail';
 import { CardActual } from './CardActual';
@@ -23,6 +23,8 @@ export interface CalendarProps {
   workouts: StoredWorkout[];
   settings: Settings;
   levels: Levels;
+  /** how levels changed (rides and FTP changes): past workouts show the difficulty they had when ridden */
+  levelHistory: LevelEvent[];
   /** create or update calendar items */
   onSave: (items: PlannedWorkout[]) => void;
   onDelete: (ids: string[]) => void;
@@ -45,7 +47,7 @@ function workoutColor(w: Workout, ftp: number) {
 }
 
 export function Calendar(props: CalendarProps) {
-  const { calendar, plans, rides, acts, workouts, settings, levels, onSave, onDelete, onRide, onOpenRide } = props;
+  const { calendar, plans, rides, acts, workouts, settings, levels, levelHistory, onSave, onDelete, onRide, onOpenRide } = props;
   const t = today();
   const [anchor, setAnchor] = useState<DayKey>(t);
   const [open, setOpen] = useState<string | null>(null);
@@ -74,6 +76,8 @@ export function Calendar(props: CalendarProps) {
   const ridesById = useMemo(() => new Map(rides.map((r) => [r.id, r])), [rides]);
   const actsById = useMemo(() => new Map(acts.map((x) => [x.id, x])), [acts]);
   const tssById = useMemo(() => new Map(entries.map((e) => [e.id, e.tss])), [entries]);
+  const whenRidden = useMemo(() => ratingsWhenRidden(levelHistory), [levelHistory]);
+  const ftpByDay = useMemo(() => new Map(ftpChanges(settings.ftpHistory).map((c) => [c.from, c])), [settings.ftpHistory]);
   const activePlan = plans.find((p) => p.active);
   const phaseOn = (k: DayKey) => activePlan?.phases.find((ph) => ph.start <= k && k <= ph.end);
 
@@ -126,6 +130,7 @@ export function Calendar(props: CalendarProps) {
                 const extra = (actsByDay.get(d) ?? []).filter((e) => !linked.has(e.id));
                 const out = dayStart(d).getMonth() !== a.getMonth();
                 const phase = phaseOn(d);
+                const ftpChange = ftpByDay.get(d);
                 return (
                   <div
                     key={d}
@@ -154,11 +159,20 @@ export function Calendar(props: CalendarProps) {
                       {dayStart(d).getDate()}
                       <button className="cal-add" title="Add a workout" onClick={(e) => { e.stopPropagation(); setPicker(d); }}>+</button>
                     </div>
+                    {ftpChange && (
+                      <div
+                        className={`cal-ftp ${ftpChange.toFtp > ftpChange.fromFtp ? 'up' : 'down'}`}
+                        title="FTP change: progression levels were reset as if each zone's last ride were judged at the new FTP"
+                      >
+                        {ftpChange.toFtp > ftpChange.fromFtp ? '▲' : '▼'} FTP {ftpChange.fromFtp} → {ftpChange.toFtp} W
+                      </div>
+                    )}
                     {items.map((p) => {
                       const s = stats.get(p.id)!;
                       const ride = p.rideId ? ridesById.get(p.rideId) : undefined;
                       const act = p.stravaId ? actsById.get(p.stravaId) : undefined;
                       const ridden = p.status === 'done' && (ride || act);
+                      const then = ridden ? whenRidden.get(ride?.id ?? act?.id ?? '') : undefined;
                       return (
                         <div
                           key={p.id}
@@ -187,6 +201,12 @@ export function Calendar(props: CalendarProps) {
                             {p.workout.name}
                           </div>
                           {ridden ? (
+                            <>
+                            {then && (
+                              <div className="cal-card-meta">
+                                <LevelBadge rating={then.rating} levels={then.levels} compact />
+                              </div>
+                            )}
                             <CardActual
                               ride={ride}
                               act={act}
@@ -195,6 +215,7 @@ export function Calendar(props: CalendarProps) {
                               tss={tssById.get(ride?.id ?? act?.id ?? '')}
                               plannedTss={s.tss}
                             />
+                            </>
                           ) : (
                             <>
                               <div className="cal-card-meta">
@@ -255,6 +276,7 @@ export function Calendar(props: CalendarProps) {
           p={selected}
           settings={settings}
           levels={levels}
+          then={selected.status === 'done' ? whenRidden.get(selected.rideId ?? selected.stravaId ?? '') : undefined}
           ride={rides.find((r) => r.id === selected.rideId)}
           act={acts.find((x) => x.id === selected.stravaId)}
           onClose={() => setOpen(null)}
@@ -320,10 +342,12 @@ export function Modal({ title, onClose, children }: { title: ReactNode; onClose:
   );
 }
 
-function WorkoutDetail({ p, settings, levels, ride, act, onClose, onSave, onDelete, onRide, onMove, onOpenRide, todayKey, calendar, coach }: {
+function WorkoutDetail({ p, settings, levels, then, ride, act, onClose, onSave, onDelete, onRide, onMove, onOpenRide, todayKey, calendar, coach }: {
   p: PlannedWorkout;
   settings: Settings;
   levels: Levels;
+  /** a ridden workout's difficulty on the day it was ridden */
+  then?: RatingWhenRidden;
   ride?: RideRecord;
   act?: StravaActivity;
   onClose: () => void;
@@ -344,7 +368,7 @@ function WorkoutDetail({ p, settings, levels, ride, act, onClose, onSave, onDele
       <div className="muted small">
         {dayStart(p.date).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })} · {formatDuration(s.duration)} · TSS {Math.round(s.tss)} · IF{' '}
         {s.if.toFixed(2)}
-        {p.phase ? ` · ${p.phase}` : ''} · <LevelBadge rating={rateWorkout(p.workout, settings.ftp)} levels={levels} />
+        {p.phase ? ` · ${p.phase}` : ''} · <LevelBadge rating={then?.rating ?? rateWorkout(p.workout, ride?.ftp || settings.ftp)} levels={then?.levels ?? levels} />
       </div>
       {ride || act ? <ActualDetail ride={ride} act={act} intervals={ivs} settings={settings} /> : <WorkoutChart intervals={ivs} ftp={settings.ftp} height={110} />}
       {p.workout.description && <p className="desc">{p.workout.description}</p>}

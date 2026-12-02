@@ -10,7 +10,7 @@ import type { SyncStatus } from '../storage/sync';
 import { monthWeeks, moveTo, newPlanned, scaleWorkout, weekStart } from '../training/calendar';
 import { addDays, dayKey, dayStart, fitnessSeries, formLabel, loadEntries, periodTotals, plannedLoad, today, weeklyTotals, type LoadEntry } from '../training/load';
 import type { DayKey, PlannedWorkout, StravaActivity, TrainingPlan } from '../training/model';
-import { LEVEL_ZONES, ZONE_NAMES, difficultyLabel, rateWorkout, type LevelEvent, type LevelZone, type Levels } from '../training/levels';
+import { LEVEL_ZONES, ZONE_NAMES, difficultyLabel, ftpChanges, ratingsWhenRidden, rateWorkout, type LevelEvent, type LevelZone, type Levels, type RatingWhenRidden } from '../training/levels';
 import type { AdaptSuggestion, CoachState } from '../training/coach';
 import type { AdaptInput } from '../training/coachSchema';
 import { flatten, type Interval, intervalFtpFraction, plannedStats, zoneFor, type Workout } from '../workout/model';
@@ -240,13 +240,15 @@ const STATUS_MARK: Partial<Record<PlannedWorkout['status'], ReactNode>> = {
  * Planned workouts show duration / TSS / IF; ridden ones show what happened (time, TSS vs plan,
  * NP, average power, heart rate) over a plan-vs-actual chart.
  */
-function AgendaCard({ w, name, kicker, ftp, levels, status, tag, ride, act, tss, onClick }: {
+function AgendaCard({ w, name, kicker, ftp, levels, then, status, tag, ride, act, tss, onClick }: {
   w?: Workout;
   name: string;
   /** subtitle when there's no workout to rate (unplanned rides) */
   kicker?: string;
   ftp: number;
   levels: Levels;
+  /** a ridden workout's difficulty on the day it was ridden */
+  then?: RatingWhenRidden;
   status?: PlannedWorkout['status'];
   tag?: string;
   ride?: RideRecord;
@@ -258,8 +260,9 @@ function AgendaCard({ w, name, kicker, ftp, levels, status, tag, ride, act, tss,
   const plan = useMemo(() => (ivs ? plannedStats(ivs, ftp) : null), [ivs, ftp]);
   const ridden = !!(ride || act) && (!w || status === 'done');
   const a = useCardStats(ridden ? ride : undefined, ridden ? act : undefined, ivs, ftp, tss);
-  const rating = w ? rateWorkout(w, ftp) : null;
-  const diff = rating ? difficultyLabel(rating, levels) : null;
+  // ridden workouts keep the rating they had at the FTP they were ridden at
+  const rating = then?.rating ?? (w ? rateWorkout(w, ridden ? a.rideFtp : ftp) : null);
+  const diff = rating ? difficultyLabel(rating, then?.levels ?? levels) : null;
   const sub = rating && rating.zone !== 'recovery' && rating.zone !== 'test' ? `${ZONE_NAMES[rating.zone]} ${rating.level.toFixed(1)}` : kicker;
   const color = w ? workoutColor(w, ftp) : '#6b7686';
   return (
@@ -557,6 +560,8 @@ function CalendarScreen(p: MobileAppProps & { onOpen: (s: Sheet) => void; onToas
   const ridesById = useMemo(() => new Map(p.rides.map((r) => [r.id, r])), [p.rides]);
   const actsById = useMemo(() => new Map(p.acts.map((x) => [x.id, x])), [p.acts]);
   const tssById = useMemo(() => new Map(entries.map((e) => [e.id, e.tss])), [entries]);
+  const whenRidden = useMemo(() => ratingsWhenRidden(p.levelHistory), [p.levelHistory]);
+  const ftpByDay = useMemo(() => new Map(ftpChanges(p.settings.ftpHistory).map((c) => [c.from, c])), [p.settings.ftpHistory]);
   const activePlan = p.plans.find((x) => x.active);
 
   const phaseOf = (ws: DayKey) => activePlan?.phases.find((ph) => ph.start <= addDays(ws, 3) && addDays(ws, 3) <= ph.end);
@@ -980,6 +985,14 @@ function CalendarScreen(p: MobileAppProps & { onOpen: (s: Sheet) => void; onToas
                 </button>
               </div>
               <div className="m-day-items">
+                {(() => {
+                  const fc = ftpByDay.get(d);
+                  return fc ? (
+                    <div className={`cal-ftp ${fc.toFtp > fc.fromFtp ? 'up' : 'down'}`}>
+                      {fc.toFtp > fc.fromFtp ? '▲' : '▼'} FTP {fc.fromFtp} → {fc.toFtp} W · levels reset
+                    </div>
+                  ) : null;
+                })()}
                 {items.map((c) => (
                   <div
                     key={c.id}
@@ -992,6 +1005,7 @@ function CalendarScreen(p: MobileAppProps & { onOpen: (s: Sheet) => void; onToas
                     name={c.workout.name}
                     ftp={ftp}
                     levels={p.levels}
+                    then={c.status === 'done' ? whenRidden.get(c.rideId ?? c.stravaId ?? '') : undefined}
                     status={c.status}
                     tag={c.origin === 'adapt' ? 'Adapted' : undefined}
                     ride={c.rideId ? ridesById.get(c.rideId) : undefined}

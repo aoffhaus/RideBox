@@ -29,7 +29,7 @@ const r1 = (n: number) => Math.round(n * 10) / 10;
 /** The compact picture of the rider's training that goes with every coach request. */
 export function buildContext(s: CoachState, upcomingDays = 21): CoachContext {
   const { settings, today } = s;
-  const levels = s.levels ?? computeLevels(s.rides, s.acts, s.calendar, s.library, settings.ftp, Date.now(), (t) => ftpOn(settings, dayKey(t))).levels;
+  const levels = s.levels ?? computeLevels(s.rides, s.acts, s.calendar, s.library, settings.ftp, Date.now(), (t) => ftpOn(settings, dayKey(t)), settings.ftpHistory).levels;
   const entries = loadEntries(s.rides, s.acts, settings.ftp, settings.maxHr);
   const series = fitnessSeries(entries, plannedLoad(s.calendar, settings.ftp), addDays(today, -400), today, today);
   const now = series[series.length - 1];
