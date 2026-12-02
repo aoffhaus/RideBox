@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "worker:dev": "npm run build && wrangler d1 migrations apply ridebox --local && wrangler dev --local --local-upstream localhost:8787",
+    "worker:dev": "npm run build && wrangler d1 migrations apply ridebox --local && wrangler dev --local",
     "deploy": "npm run build && wrangler d1 migrations apply ridebox --remote && wrangler deploy"
   },
   "dependencies": {

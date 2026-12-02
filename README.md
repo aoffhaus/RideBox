@@ -185,7 +185,7 @@ One-time setup:
      - Authorized JavaScript origin: `https://ridebox.cc`
      - Redirect URI: `https://ridebox.cc/api/auth/callback/google`
      - Optionally add the same two for `http://localhost:8787`, for local testing.
-4. **Deploy once:** `npm run deploy`. The `routes` entry in `wrangler.jsonc` attaches `ridebox.cc` as a custom domain. Requests to the old `ridebox.<you>.workers.dev` address redirect there.
+4. **Deploy once:** `npm run deploy`, then attach `ridebox.cc` under Workers & Pages → **ridebox** → Settings → Domains & Routes → **Add → Custom domain**. Requests to the old `ridebox.<you>.workers.dev` address redirect there.
 5. **Secrets** (never committed):
    ```bash
    npx wrangler secret put BETTER_AUTH_SECRET   # random, e.g. `openssl rand -base64 32`
@@ -205,7 +205,7 @@ One-time setup:
 
 After that, every browser you sign in from pulls the same data.
 
-**Changing the domain later:** nothing in the code depends on the hostname except `CANONICAL_HOST` (`worker/app.ts`) and the `routes` entry in `wrangler.jsonc`. Add the new origin and callback to the Google OAuth client (it can list several), and point the Strava app's callback domain at it. Riders sign in again on the new address and re-add the Claude connector with the new `/mcp` URL. Accounts, passwords and data are unaffected.
+**Changing the domain later:** nothing in the code depends on the hostname except `CANONICAL_HOST` (`worker/app.ts`); attach the new custom domain in the dashboard. Add the new origin and callback to the Google OAuth client (it can list several), and point the Strava app's callback domain at it. Riders sign in again on the new address and re-add the Claude connector with the new `/mcp` URL. Accounts, passwords and data are unaffected.
 
 **Riders and Strava:** each rider connects their own Strava (free accounts work). A new Strava API app allows only **one** connected athlete until Strava raises its capacity, which you request through Strava's developer program form. Ask before inviting riders who will connect Strava. The **✓ Synced** chip at the top right shows the sync state; click it to sync now.
 
