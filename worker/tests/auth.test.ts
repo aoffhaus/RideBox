@@ -76,7 +76,8 @@ describe('accounts', () => {
     const owner = await ownerSession();
     const inv = await call('/api/admin/invites', { method: 'POST', body: JSON.stringify({ email: 'Rider@Example.com' }), cookie: owner });
     const { code, link } = (await inv.json()) as { code: string; link: string };
-    expect(link).toBe(`${ORIGIN}/?invite=${code}`);
+    // links sent to riders always point at the main address, whichever address the owner is on
+    expect(link).toBe(`https://ridebox.cc/?invite=${code}`);
     expect(await (await call(`/api/invite/${code}`)).json()).toEqual({ email: 'rider@example.com' });
 
     expect((await signUp('someone-else@example.com')).res.status).toBe(403);
@@ -118,7 +119,7 @@ describe('accounts', () => {
     const id = users.find((u) => u.email === 'r@example.com')!.id;
 
     const reset = await call(`/api/admin/users/${id}/reset-link`, { method: 'POST', cookie: owner });
-    expect(((await reset.json()) as { link: string }).link).toMatch(/reset-password/);
+    expect(((await reset.json()) as { link: string }).link).toMatch(/^https:\/\/ridebox\.cc\/api\/auth\/reset-password\//);
 
     expect((await call(`/api/admin/users/owner`, { method: 'DELETE', cookie: owner })).status).toBe(400);
     expect((await call(`/api/admin/users/${id}`, { method: 'DELETE', cookie: owner })).status).toBe(200);

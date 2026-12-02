@@ -9,6 +9,7 @@
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { AUTH_BASE, authConfigured, authFor, getUser, type AuthEnv, type User } from './auth';
 import { admin, inviteLookup } from './admin';
+import { CANONICAL_HOST, canConnectStrava } from './site';
 import { blob, pull, push, type SyncEnv } from './sync';
 import { coach, type CoachEnv } from './coach';
 import { d1Store, strava, type StravaEnv } from './strava';
@@ -24,12 +25,7 @@ export interface Env extends AuthEnv, SyncEnv, CoachEnv, StravaEnv, McpEnv {
   OAUTH_PROVIDER?: OAuthHelpers;
 }
 
-/**
- * The app's main address. The workers.dev address serves the same app (some
- * networks block new domains), but Strava allows only one callback domain, so
- * connecting Strava happens here. Uploads and imports work on either address.
- */
-export const CANONICAL_HOST = 'ridebox.cc';
+export { CANONICAL_HOST } from './site';
 
 const STRAVA_CONNECT_ELSEWHERE = `Connect Strava from https://${CANONICAL_HOST} (Strava only allows one address). Once it's connected, uploads work here too.`;
 
@@ -58,7 +54,7 @@ async function api(req: Request, env: Env, url: URL, user: User, ctx: ExecutionC
   }
   const m = /^POST \/api\/coach\/(plan|adapt|today)$/.exec(route);
   if (m) return coach(env, req, m[1], ctx, uid);
-  if (route === 'GET /api/strava/connect' && url.hostname !== CANONICAL_HOST && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+  if (route === 'GET /api/strava/connect' && !canConnectStrava(url)) {
     return Response.redirect(`${url.origin}/?${new URLSearchParams({ strava: 'error', message: STRAVA_CONNECT_ELSEWHERE })}`, 302);
   }
   if (url.pathname.startsWith('/api/strava/')) return strava(env, req, url, url.pathname.slice('/api/strava/'.length), d1Store(env.DB, uid));
