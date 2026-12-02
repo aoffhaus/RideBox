@@ -1,9 +1,10 @@
 // Chain tracker API, served by the RideBox Worker under /api/chain-tracker/*.
 //
-// Ported from the standalone chain-tracker Worker. RideBox's index.ts has
-// already checked Cloudflare Access before anything here runs, and Strava
+// Ported from the standalone chain-tracker Worker. RideBox's app.ts has
+// already checked the rider's session before anything here runs, and Strava
 // goes through RideBox's own sign-in (the strava_auth table), so this file
-// holds only the chain tracker's records, the ride cache and its sync.
+// holds only the chain tracker's records, the ride cache and its sync, all
+// scoped to the signed-in user.
 
 import type { NewInstall } from "../../src/chains/types";
 import { d1Store, type AuthStore, type StravaEnv } from "../strava";

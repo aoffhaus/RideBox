@@ -7,15 +7,18 @@
   // global_fetch_strictly_public: the Claude connector's OAuth fetches client
   // metadata documents from URLs clients give it, so fetch() may only reach the public internet.
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
-  // Served at ridebox.<account>.workers.dev, protected by Cloudflare Access
-  // (the Worker also refuses any request without a valid Access sign-in).
+  // Served at https://ridebox.cc (a Workers custom domain: Cloudflare makes the DNS
+  // record and certificate on deploy). Riders sign in with RideBox accounts
+  // (worker/auth.ts). The old workers.dev address only redirects to ridebox.cc
+  // (worker/index.ts) and can be turned off once nothing uses it.
   // Preview URLs stay off: they would be extra addresses to protect.
+  "routes": [{ "pattern": "ridebox.cc", "custom_domain": true }],
   "workers_dev": true,
   "preview_urls": false,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    // run the Worker (and its Access check) before serving any file
+    // run the Worker before serving any file (the workers.dev redirect, the API routes)
     "run_worker_first": true,
     "not_found_handling": "single-page-application"
   },
@@ -37,7 +40,8 @@
     // Optional: the Claude connector's time zone until the app has saved yours, e.g.
     // "RIDER_TIMEZONE": "America/Los_Angeles"
   },
-  // ACCESS_TEAM_DOMAIN, ACCESS_AUD, ALLOWED_EMAILS and ANTHROPIC_API_KEY are
-  // secrets: `npx wrangler secret put <NAME>`. Keep them out of this file.
+  // BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, OWNER_EMAIL,
+  // ANTHROPIC_API_KEY, STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET are secrets:
+  // `npx wrangler secret put <NAME>`. Keep them out of this file.
   "observability": { "enabled": true }
 }

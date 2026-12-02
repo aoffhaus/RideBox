@@ -216,11 +216,15 @@ describe('ride index', () => {
 });
 
 describe('MCP endpoint', () => {
-  it('refuses tokens for emails no longer allowed', async () => {
+  it('serves grants for existing accounts only, including old email-only grants', async () => {
     const db = await fakeD1();
+    await db.prepare(`INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('owner', 'Me', 'me@x.com', 1, 0, 0)`).run();
     const req = post({ jsonrpc: '2.0', id: 1, method: 'ping' });
-    const ctx = (email: string) => ({ props: { email }, waitUntil() {}, passThroughOnException() {} }) as unknown as ExecutionContext;
-    expect((await mcpApiHandler.fetch(req.clone(), { DB: db, ALLOWED_EMAILS: 'me@x.com' }, ctx('other@x.com'))).status).toBe(403);
-    expect((await mcpApiHandler.fetch(req, { DB: db, ALLOWED_EMAILS: 'Me@X.com' }, ctx('me@x.com'))).status).toBe(200);
+    const ctx = (props: object) => ({ props, waitUntil() {}, passThroughOnException() {} }) as unknown as ExecutionContext;
+    const call = async (props: object) => (await mcpApiHandler.fetch(req.clone(), { DB: db }, ctx(props))).status;
+    expect(await call({ email: 'me@x.com', userId: 'owner' })).toBe(200);
+    expect(await call({ email: 'Me@X.com' })).toBe(200);
+    expect(await call({ email: 'other@x.com' })).toBe(403);
+    expect(await call({ email: 'me@x.com', userId: 'gone' })).toBe(403);
   });
 });

@@ -5,7 +5,6 @@ import { Db } from '../chains/db';
 import { loadRiderData, recentChanges, saveChanges } from '../mcp/data';
 import { d1Store } from '../strava';
 import { blob, BLOB_THRESHOLD, pull, push } from '../sync';
-import { OWNER_ID, userIdForEmail } from '../users';
 import { fakeD1 } from './fakeD1';
 
 const pushDocs = (db: D1Database, uid: string, docs: unknown[]) =>
@@ -68,9 +67,4 @@ describe('multi-user', () => {
     expect(all.chains[0]).not.toHaveProperty('user_id');
   });
 
-  it('maps allowed Access emails to the owner until per-user sign-in lands', () => {
-    const env = { ALLOWED_EMAILS: 'Me@Example.com' };
-    expect(userIdForEmail(env, 'me@example.com')).toBe(OWNER_ID);
-    expect(userIdForEmail(env, 'someone@else.com')).toBeNull();
-  });
 });

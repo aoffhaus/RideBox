@@ -8,13 +8,14 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "worker:dev": "npm run build && wrangler d1 migrations apply ridebox --local && wrangler dev --local",
+    "worker:dev": "npm run build && wrangler d1 migrations apply ridebox --local && wrangler dev --local --local-upstream localhost:8787",
     "deploy": "npm run build && wrangler d1 migrations apply ridebox --remote && wrangler deploy"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.11.0",
     "@cloudflare/workers-oauth-provider": "1.2.4",
     "@garmin/fitsdk": "^21.222.0",
+    "better-auth": "1.7.29",
     "idb": "^8.0.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
