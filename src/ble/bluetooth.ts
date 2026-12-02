@@ -226,7 +226,11 @@ class BleHrm implements HeartRateMonitor {
     await keepConnected(
       this.device,
       async (server) => {
-        const svc = await server.getPrimaryService(HEART_RATE);
+        const svc = await server.getPrimaryService(HEART_RATE).catch(() => {
+          throw new Error(
+            `${this.name} isn't sending heart rate. On a Garmin watch, turn on Broadcast Heart Rate first (hold UP/menu → Sensors or Heart Rate → Broadcast Heart Rate).`,
+          );
+        });
         const ch = await svc.getCharacteristic(HR_MEASUREMENT);
         ch.addEventListener('characteristicvaluechanged', (e) =>
           this.onHeartRate?.(parseHeartRate((e.target as BluetoothRemoteGATTCharacteristic).value!)),
@@ -283,12 +287,46 @@ export async function pairTrainer(
   return t;
 }
 
+/**
+ * Garmin watches broadcasting heart rate ("Broadcast Heart Rate" / "Broadcast
+ * During Activity") expose the standard Heart Rate service, but often don't put
+ * it in their advertisement, so Chrome's service filter misses them. Matching
+ * on the watch's name lists them too.
+ */
+const GARMIN_WATCH_PREFIXES = [
+  'Garmin',
+  'Forerunner',
+  'fenix',
+  'Fenix',
+  'fēnix',
+  'epix',
+  'Epix',
+  'Venu',
+  'vivoactive',
+  'vívoactive',
+  'Vivoactive',
+  'vivosmart',
+  'vívosmart',
+  'Instinct',
+  'Enduro',
+  'Approach',
+  'Descent',
+  'MARQ',
+  'quatix',
+  'tactix',
+  'Lily',
+  'FR',
+];
+
 export async function pairHeartRate(onState?: (s: ConnState) => void, showAll = false): Promise<HeartRateMonitor> {
   await assertBluetoothOn();
   const device = await navigator.bluetooth.requestDevice(
     showAll
       ? { acceptAllDevices: true, optionalServices: [HEART_RATE] }
-      : { filters: [{ services: [HEART_RATE] }], optionalServices: [HEART_RATE] },
+      : {
+          filters: [{ services: [HEART_RATE] }, ...GARMIN_WATCH_PREFIXES.map((namePrefix) => ({ namePrefix }))],
+          optionalServices: [HEART_RATE],
+        },
   );
   const h = new BleHrm(device);
   h.onState = onState;
