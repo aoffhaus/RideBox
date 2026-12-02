@@ -5,6 +5,7 @@
 // to show which email an invite is for.
 
 import { authFor, pendingResetLinks, type AuthEnv, type User } from './auth';
+import { linkOrigin } from './site';
 import { OWNER_ID, USER_TABLES } from './users';
 
 const json = (body: unknown, status = 200) =>
@@ -43,7 +44,7 @@ export async function admin(env: AuthEnv, req: Request, url: URL, sub: string, u
 
   if (sub === 'invites' && method === 'GET') {
     const { results } = await env.DB.prepare('SELECT code, email, created_at, expires_at, used_by FROM invites ORDER BY created_at DESC').all();
-    return json({ invites: results.map((i) => ({ ...i, link: `${url.origin}/?invite=${i.code}` })) });
+    return json({ invites: results.map((i) => ({ ...i, link: `${linkOrigin(url)}/?invite=${i.code}` })) });
   }
   if (sub === 'invites' && method === 'POST') {
     const body = (await req.json().catch(() => null)) as { email?: unknown } | null;
@@ -53,7 +54,7 @@ export async function admin(env: AuthEnv, req: Request, url: URL, sub: string, u
     const code = newCode();
     const now = Date.now();
     await env.DB.prepare('INSERT INTO invites (code, email, created_at, expires_at) VALUES (?, ?, ?, ?)').bind(code, email, now, now + INVITE_DAYS * 86_400_000).run();
-    return json({ code, email, link: `${url.origin}/?invite=${code}` });
+    return json({ code, email, link: `${linkOrigin(url)}/?invite=${code}` });
   }
   const inv = /^invites\/([\w-]{8,64})$/.exec(sub);
   if (inv && method === 'DELETE') {
@@ -75,7 +76,8 @@ export async function admin(env: AuthEnv, req: Request, url: URL, sub: string, u
     const target = await env.DB.prepare('SELECT id, email FROM user WHERE id = ?').bind(reset[1]).first<{ id: string; email: string }>();
     if (!target) return json({ error: 'No such user.' }, 404);
     pendingResetLinks.delete(target.id);
-    await authFor(env, url.origin).api.requestPasswordReset({ body: { email: target.email, redirectTo: `${url.origin}/` } });
+    // built on the main address so the link opens there
+    await authFor(env, linkOrigin(url)).api.requestPasswordReset({ body: { email: target.email, redirectTo: `${linkOrigin(url)}/` } });
     const link = pendingResetLinks.get(target.id);
     pendingResetLinks.delete(target.id);
     return link ? json({ link }) : json({ error: 'Could not make a reset link.' }, 500);
