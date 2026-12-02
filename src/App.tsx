@@ -635,7 +635,7 @@ export function App() {
           <span className="device">
             <StatusDot s={hrmState} /> {hrm ? hrm.name : 'No HRM'}
             {hrm && liveHr != null && <b> {liveHr} bpm</b>}
-            <button onClick={() => connectHrm()} disabled={!bluetoothAvailable()}>{hrm && !(hrm instanceof SimulatedHrm) ? 'Reconnect' : 'Connect HRM'}</button>
+            <button onClick={() => connectHrm()} title="Heart-rate strap or a Garmin watch broadcasting heart rate" disabled={!bluetoothAvailable()}>{hrm && !(hrm instanceof SimulatedHrm) ? 'Reconnect' : 'Connect HRM'}</button>
           </span>
           <button className="ghost" onClick={useSimulator} title="Try the app without hardware">Simulator</button>
           {isPhone && (
@@ -662,12 +662,19 @@ export function App() {
       )}
       {pairHelp && (
         <div className="banner">
-          <b>Didn&apos;t see your {pairHelp === 'trainer' ? 'trainer' : 'heart-rate strap'}?</b>
+          <b>Didn&apos;t see your {pairHelp === 'trainer' ? 'trainer' : 'heart-rate strap or watch'}?</b>
           <ul className="pair-help">
             {pairHelp === 'trainer' ? (
               <li>Wake the trainer by pedaling for a few seconds (the KICKR Core&apos;s light should blink blue).</li>
             ) : (
-              <li>Put the strap on (or wet the sensor pads) so it wakes up and starts advertising.</li>
+              <>
+                <li>Put the strap on (or wet the sensor pads) so it wakes up and starts advertising.</li>
+                <li>
+                  Garmin watch: turn on <b>Broadcast Heart Rate</b> (hold UP/menu → Sensors or Heart Rate → Broadcast Heart
+                  Rate) and keep the watch face showing &ldquo;Broadcasting&rdquo; while you connect. Older models broadcast
+                  over ANT+ only and won&apos;t appear in Chrome.
+                </li>
+              </>
             )}
             <li>
               Close Zwift, the Wahoo app, TrainerRoad and anything else that might be connected, and turn off Bluetooth on

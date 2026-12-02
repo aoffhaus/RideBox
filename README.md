@@ -7,7 +7,7 @@ There are no social features or game mechanics. RideBox runs on your own Cloudfl
 ## Using it
 
 1. Open the site in **Chrome** (Web Bluetooth is not available in Safari).
-2. Click **Connect trainer** → pick your KICKR, then **Connect HRM** → pick your strap.
+2. Click **Connect trainer** → pick your KICKR, then **Connect HRM** → pick your strap (or a Garmin watch with **Broadcast Heart Rate** turned on).
    macOS asks once whether Chrome can use Bluetooth (System Settings → Privacy & Security → Bluetooth).
 3. On **Ride**, pick a workout (or Free ride) and a route, then **Start ride**. The workout clock starts when you pedal.
    Pick **Portal Run** as the route to turn every interval gate of an ERG workout into a portal: ride through it and you land at a random spot in a random world (never the one you're in). Portals only open while ERG holds your power, so the jump in gradient is never felt; the last gate (the finish) is an ordinary arch, and the saved ride is named after the workout.
