@@ -91,6 +91,80 @@ export function workBlocks(w: Workout, ftp: number): Block[] {
 
 const isTest = (w: Workout) => /\b(ramp test|ftp test|assessment|time trial test)\b/i.test(w.name);
 
+/**
+ * Zone credit is cumulative: time at a given power also counts toward every
+ * lower zone, starting from these floors (fraction of FTP). Higher zones are
+ * worth more per minute.
+ */
+const ZONE_FLOORS = [0, 0.7576, 0.8815, 0.9519, 1.0573, 1.2521];
+const ZONE_WEIGHTS = [1, 1.49, 1.83, 1.97, 6.27, 9.46];
+/** Small per-zone corrections so the same level feels alike across zones. */
+const ZONE_SCALE = [0.92, 0.95, 1, 1.3, 1.07, 1.28];
+
+/** Per-second power as a fraction of FTP (free steps count as 0). */
+function powerSeries(w: Workout, ftp: number): number[] {
+  const out: number[] = [];
+  for (const iv of flatten(w)) {
+    const n = Math.round(iv.duration);
+    for (let i = 0; i < n; i++) out.push(iv.free ? 0 : toWatts(intervalPowerAt(iv, i + 0.5), iv.unit, ftp) / ftp);
+  }
+  return out;
+}
+
+/** Each zone's share (sums to 1) of the workout's stress. */
+function zoneShares(series: number[]): number[] {
+  const t = ZONE_FLOORS.map(() => 0);
+  for (const f of series) {
+    t[0] += 1;
+    for (let z = 1; z < ZONE_FLOORS.length; z++) t[z] += 1 / (1 + Math.exp(-(f - ZONE_FLOORS[z]) / 0.005));
+  }
+  const weighted = t.map((v, z) => v * ZONE_WEIGHTS[z]);
+  const sum = weighted.reduce((a, b) => a + b, 0) || 1;
+  return weighted.map((v) => v / sum);
+}
+
+/** Longest-weighted length (min) of work runs ≥ 76% FTP, bridging gaps of 30 s or less. */
+function workRunMinutes(series: number[]): number {
+  const runs: number[] = [];
+  let cur = 0;
+  let gap = 0;
+  for (const f of series) {
+    if (f >= 0.76) {
+      cur += cur > 0 ? gap + 1 : 1;
+      gap = 0;
+    } else if (cur > 0 && gap < 30) gap++;
+    else {
+      if (cur > 0) runs.push(cur);
+      cur = 0;
+      gap = 0;
+    }
+  }
+  if (cur > 0) runs.push(cur);
+  const total = runs.reduce((a, b) => a + b, 0);
+  return total ? runs.reduce((a, b) => a + b * b, 0) / total / 60 : 0.1;
+}
+
+/**
+ * Total stress of a workout on the level scale: grows with duration^0.6 and
+ * (smoothed) intensity^4.4, plus a small bonus for longer unbroken work. A
+ * zone's level is its share of this, so every zone sits on one scale and a 5 in
+ * one zone is about as hard as a 5 in another.
+ */
+export function workoutStress(w: Workout, ftp: number): number {
+  const series = powerSeries(w, ftp);
+  const np = smoothedNp(w, ftp) / ftp;
+  if (!np || series.length < 30) return 0;
+  const minutes = series.length / 60;
+  return Math.exp(0.634 + 4.36 * Math.log(np) + 0.613 * Math.log(minutes) + 0.066 * Math.log(Math.max(0.1, workRunMinutes(series))));
+}
+
+/** The level of a workout in a given zone. */
+function zoneLevel(w: Workout, ftp: number, zone: LevelZone): number {
+  const series = powerSeries(w, ftp);
+  const i = LEVEL_ZONES.indexOf(zone);
+  return zoneShares(series)[i] * ZONE_SCALE[i] * workoutStress(w, ftp);
+}
+
 /** Which zone a workout trains (by NP-weighted time in zone) and how hard it is within it. */
 export function rateWorkout(w: Workout, ftp: number): WorkoutRating {
   if (isTest(w)) return { zone: 'test', level: 1 };
@@ -111,36 +185,13 @@ export function rateWorkout(w: Workout, ftp: number): WorkoutRating {
     }
   }
   if (!zone) return { zone: 'recovery', level: 1 };
-  const inZone = blocks.filter((b) => b.zone === zone);
-  // for endurance, everything at or above endurance pace counts (tempo bits make it harder, not different)
-  const counted = zone === 'endurance' ? blocks.filter((b) => b.frac >= 0.56) : inZone;
-  const secs = counted.reduce((a, b) => a + b.duration, 0);
-  const tiz = secs / 60;
-  const longest = Math.max(...inZone.map((b) => b.duration)) / 60;
-  const avg = counted.reduce((a, b) => a + b.frac * b.duration, 0) / Math.max(1, secs);
-  const total = plannedStats(flatten(w), ftp).duration / 60;
-  let level: number;
-  switch (zone) {
-    case 'endurance':
-      level = 1 + (total - 45) / 22 + (avg - 0.65) * 10;
-      break;
-    case 'tempo':
-      level = tiz / 12 + longest / 30 + (avg - 0.82) * 15;
-      break;
-    case 'sweetspot':
-      level = tiz / 9 + longest / 30 + (avg - 0.91) * 20;
-      break;
-    case 'threshold':
-      level = tiz / 7 + longest / 25 + (avg - 1.0) * 25;
-      break;
-    case 'vo2max':
-      level = tiz / 4 + longest / 3 + (avg - 1.15) * 20;
-      break;
-    case 'anaerobic':
-      level = tiz / 1.2 + longest * 2 + (avg - 1.4) * 10;
-      break;
-  }
-  return { zone, level: clamp(level) };
+  return { zone, level: clamp(zoneLevel(w, ftp, zone)) };
+}
+
+/** Level of a steady endurance ride of the given length, for rides with no known workout. */
+export function enduranceLevelForRide(minutes: number, avgFraction = 0.65): number {
+  const series = Array.from({ length: Math.round(minutes * 60) }, () => avgFraction);
+  return clamp(zoneShares(series)[0] * ZONE_SCALE[0] * Math.exp(0.634 + 4.36 * Math.log(avgFraction) + 0.613 * Math.log(minutes) + 0.066 * Math.log(minutes)));
 }
 
 export type Outcome = 'pass' | 'struggle' | 'fail';
@@ -330,7 +381,7 @@ export function computeLevels(
     const np = a.weightedWatts && a.deviceWatts ? a.weightedWatts : undefined;
     if (!np || np / actFtp >= 0.78) continue;
     const minutes = a.movingTime / 60;
-    evs.push({ t: a.start, name: a.name, rating: { zone: 'endurance', level: clamp(1 + (minutes - 45) / 22) }, outcome: 'pass' });
+    evs.push({ t: a.start, name: a.name, rating: { zone: 'endurance', level: enduranceLevelForRide(minutes) }, outcome: 'pass' });
   }
   evs.sort((x, y) => x.t - y.t);
   // each zone's level as of its last workout (undecayed)

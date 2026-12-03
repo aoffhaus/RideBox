@@ -50,6 +50,24 @@ const rideWith = (laps: { target: number; power: number; secs: number }[], feel?
   return { id: 'r', name: 'r', routeName: '', startTime: 0, ftp: 250, samples, laps: out, summary: {} as RideRecord['summary'], feel };
 };
 
+describe('rateWorkout across zones', () => {
+  const lvl = (t: string) => rateWorkout(parseText(t), 250);
+  it('rates comparable stress alike in different zones', () => {
+    const ss = lvl('# SS\n10m @50%\n3x12m @90%, 4m @55%\n5m @50%');
+    const thr = lvl('# Thr\n10m @50%\n3x10m @100%, 5m @55%\n5m @50%');
+    const vo2 = lvl('# VO2\n10m @50%\n4x3m @112%, 3m @55%\n5m @50%');
+    for (const r of [ss, thr, vo2]) expect(r.level).toBeGreaterThan(3);
+    expect(Math.abs(ss.level - thr.level)).toBeLessThan(2.5);
+    expect(Math.abs(thr.level - vo2.level)).toBeLessThan(2.5);
+  });
+  it('rates short on/off efforts below the same work in longer blocks', () => {
+    const short = lvl('# a\n10m @50%\n30x(30s @120%, 30s @55%)\n5m @50%');
+    const long = lvl('# b\n10m @50%\n5x3m @120%, 3m @55%\n5m @50%');
+    expect(short.zone).toBe('vo2max');
+    expect(long.level).toBeGreaterThan(short.level);
+  });
+});
+
 describe('rideOutcome', () => {
   const plan = [
     { target: 125, power: 125, secs: 600 },
