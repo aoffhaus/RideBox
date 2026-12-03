@@ -8,7 +8,7 @@ import { lapStats, type RideRecord } from '../../src/app/recorder';
 import { uid, type Settings, type StoredWorkout } from '../../src/storage/types';
 import { moveTo, newPlanned, scaleWorkout } from '../../src/training/calendar';
 import { buildContext, resolveChoice } from '../../src/training/coach';
-import { ftpOn, validFtpHistory, withFtpHistory, withWeightHistory } from '../../src/training/ftp';
+import { ftpAtTime, ftpOn, validFtpHistory, withFtpHistory, withWeightHistory } from '../../src/training/ftp';
 import { activityOutcome, computeLevels, difficultyLabel, rateWorkout, rideOutcome, stravaWorkout, ZONE_NAMES, type Levels } from '../../src/training/levels';
 import { addDays, dayKey, dayStart, estimateFtp, fitnessSeries, formLabel, loadEntries, plannedLoad, stravaTss, weeklyTotals, type LoadEntry } from '../../src/training/load';
 import type { DayKey, PlanPhase, PlannedWorkout, StravaActivity, TrainingPlan } from '../../src/training/model';
@@ -68,7 +68,7 @@ function derive(d: RiderData): Derived {
     x = {
       workouts,
       levels: computeLevels(d.rides, d.acts, d.calendar, workouts, d.settings.ftp, d.now, (t) => ftpOn(d.settings, dayKey(t)), d.settings.ftpHistory).levels,
-      entries: loadEntries(d.rides, d.acts, d.settings.ftp, d.settings.maxHr),
+      entries: loadEntries(d.rides, d.acts, ftpAtTime(d.settings), d.settings.maxHr),
     };
     derivedCache.set(d, x);
   }
@@ -347,10 +347,11 @@ function rideDetails(r: RideRecord, d: RiderData) {
 }
 
 function actDetails(a: StravaActivity, d: RiderData) {
-  const t = stravaTss(a, d.settings.ftp, d.settings.maxHr);
-  // a workout ridden in another app, matched by name (rated at the FTP of that day)
-  const w = stravaWorkout(a, d.calendar, derive(d).workouts);
+  // scored and rated at the FTP in effect on the activity's day
   const actFtp = ftpOn(d.settings, dayKey(a.start));
+  const t = stravaTss(a, actFtp, d.settings.maxHr);
+  // a workout ridden in another app, matched by name
+  const w = stravaWorkout(a, d.calendar, derive(d).workouts);
   const rating = w ? rateWorkout(w, actFtp) : undefined;
   const outcome = w ? activityOutcome(a, w, actFtp) : undefined;
   return {

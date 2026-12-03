@@ -8,6 +8,7 @@ import { canReadActivities, type StravaConfig } from '../strava/strava';
 import { BestEfforts } from '../ui/BestEfforts';
 import type { SyncStatus } from '../storage/sync';
 import { monthWeeks, moveTo, newPlanned, scaleWorkout, weekStart } from '../training/calendar';
+import { ftpAtTime } from '../training/ftp';
 import { addDays, dayKey, dayStart, fitnessSeries, formLabel, loadEntries, periodTotals, plannedLoad, today, weeklyTotals, type LoadEntry } from '../training/load';
 import type { DayKey, PlannedWorkout, StravaActivity, TrainingPlan } from '../training/model';
 import { LEVEL_ZONES, ZONE_NAMES, difficultyLabel, ftpChanges, ratingsWhenRidden, rateWorkout, type LevelEvent, type LevelZone, type Levels, type RatingWhenRidden } from '../training/levels';
@@ -240,7 +241,7 @@ const STATUS_MARK: Partial<Record<PlannedWorkout['status'], ReactNode>> = {
  * Planned workouts show duration / TSS / IF; ridden ones show what happened (time, TSS vs plan,
  * NP, average power, heart rate) over a plan-vs-actual chart.
  */
-function AgendaCard({ w, name, kicker, ftp, levels, then, status, tag, ride, act, tss, onClick }: {
+function AgendaCard({ w, name, kicker, ftp, levels, then, status, tag, ride, act, tss, ftpAt, onClick }: {
   w?: Workout;
   name: string;
   /** subtitle when there's no workout to rate (unplanned rides) */
@@ -254,12 +255,14 @@ function AgendaCard({ w, name, kicker, ftp, levels, then, status, tag, ride, act
   ride?: RideRecord;
   act?: StravaActivity;
   tss?: number;
+  /** FTP in effect at a time, for Strava activities */
+  ftpAt?: (t: number) => number;
   onClick: () => void;
 }) {
   const ivs = useMemo<Interval[] | undefined>(() => (w ? flatten(w) : undefined), [w]);
   const plan = useMemo(() => (ivs ? plannedStats(ivs, ftp) : null), [ivs, ftp]);
   const ridden = !!(ride || act) && (!w || status === 'done');
-  const a = useCardStats(ridden ? ride : undefined, ridden ? act : undefined, ivs, ftp, tss);
+  const a = useCardStats(ridden ? ride : undefined, ridden ? act : undefined, ivs, ftp, tss, ftpAt);
   // ridden workouts keep the rating they had at the FTP they were ridden at
   const rating = then?.rating ?? (w ? rateWorkout(w, ridden ? a.rideFtp : ftp) : null);
   const diff = rating ? difficultyLabel(rating, then?.levels ?? levels) : null;
@@ -551,7 +554,8 @@ function CalendarScreen(p: MobileAppProps & { onOpen: (s: Sheet) => void; onToas
     return m;
   }, [p.calendar]);
   const linked = useMemo(() => new Set(p.calendar.flatMap((c) => [c.rideId, c.stravaId]).filter(Boolean) as string[]), [p.calendar]);
-  const entries = useMemo(() => loadEntries(p.rides, p.acts, ftp, p.settings.maxHr), [p.rides, p.acts, ftp, p.settings.maxHr]);
+  const ftpAt = useMemo(() => ftpAtTime(p.settings), [ftp, p.settings.ftpHistory]);
+  const entries = useMemo(() => loadEntries(p.rides, p.acts, ftpAt, p.settings.maxHr), [p.rides, p.acts, ftpAt, p.settings.maxHr]);
   const actsByDay = useMemo(() => {
     const m = new Map<DayKey, LoadEntry[]>();
     for (const e of entries) m.set(e.date, [...(m.get(e.date) ?? []), e]);
@@ -1011,6 +1015,7 @@ function CalendarScreen(p: MobileAppProps & { onOpen: (s: Sheet) => void; onToas
                     ride={c.rideId ? ridesById.get(c.rideId) : undefined}
                     act={c.stravaId ? actsById.get(c.stravaId) : undefined}
                     tss={tssById.get(c.rideId ?? c.stravaId ?? '')}
+                    ftpAt={ftpAt}
                     onClick={() => p.onOpen({ kind: 'planned', id: c.id })}
                   />
                   </div>
@@ -1025,6 +1030,7 @@ function CalendarScreen(p: MobileAppProps & { onOpen: (s: Sheet) => void; onToas
                     ride={e.kind === 'ridebox' ? ridesById.get(e.id) : undefined}
                     act={e.kind === 'strava' ? actsById.get(e.id) : undefined}
                     tss={e.tss}
+                    ftpAt={ftpAt}
                     onClick={() => p.onOpen({ kind: 'activity', entry: e })}
                   />
                 ))}
@@ -1358,7 +1364,7 @@ function WorkoutsScreen({ workouts, ftp, levels, onOpen }: { workouts: StoredWor
 function ProgressScreen(p: MobileAppProps) {
   const t = today();
   const { settings } = p;
-  const entries = useMemo(() => loadEntries(p.rides, p.acts, settings.ftp, settings.maxHr), [p.rides, p.acts, settings.ftp, settings.maxHr]);
+  const entries = useMemo(() => loadEntries(p.rides, p.acts, ftpAtTime(settings), settings.maxHr), [p.rides, p.acts, settings.ftp, settings.ftpHistory, settings.maxHr]);
   const planned = useMemo(() => plannedLoad(p.calendar, settings.ftp), [p.calendar, settings.ftp]);
   const [range, setRange] = useState<FitnessRangeId>('3m');
   const days = rangeDays(range);
@@ -1453,7 +1459,7 @@ function MoreScreen(p: MobileAppProps & { onOpenActivity: (e: LoadEntry) => void
   useEffect(() => setS(settings), [settings]);
   const imperial = s.units === 'imperial';
   const dirty = JSON.stringify(s) !== JSON.stringify(settings);
-  const entries = useMemo(() => loadEntries(p.rides, p.acts, settings.ftp, settings.maxHr).slice(-15).reverse(), [p.rides, p.acts, settings.ftp, settings.maxHr]);
+  const entries = useMemo(() => loadEntries(p.rides, p.acts, ftpAtTime(settings), settings.maxHr).slice(-15).reverse(), [p.rides, p.acts, settings.ftp, settings.ftpHistory, settings.maxHr]);
   const SYNC: Record<SyncStatus, string> = { off: 'This device only', syncing: 'Syncing…', synced: 'Synced', offline: 'Offline', error: 'Sync error' };
 
   return (

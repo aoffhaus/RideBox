@@ -51,9 +51,10 @@ export function MiniChart({ series, intervals, ftp, height = 40 }: { series: Act
  * heart rate, how many intervals hit their target, and a mini chart. Strava activities use the
  * saved streams (downloaded in the background), so the calendar itself makes no requests.
  */
-export function useCardStats(ride: RideRecord | undefined, act: StravaActivity | undefined, intervals: Interval[] | undefined, ftp: number, tss?: number) {
+export function useCardStats(ride: RideRecord | undefined, act: StravaActivity | undefined, intervals: Interval[] | undefined, ftp: number, tss?: number, ftpAt?: (t: number) => number) {
   const { series } = useActualSeries(ride, act);
-  const rideFtp = ride?.ftp || ftp;
+  // RideBox rides saved their FTP; Strava activities use the FTP in effect that day
+  const rideFtp = ride?.ftp || (act && ftpAt ? ftpAt(act.start) : ftp);
   const st = useMemo(() => (series ? seriesStats(series, rideFtp) : null), [series, rideFtp]);
   const hits = useMemo(() => (series && intervals && intervals.length > 1 ? hitCount(intervals, rideFtp, series) : null), [series, intervals, rideFtp]);
   return {
@@ -71,16 +72,18 @@ export function useCardStats(ride: RideRecord | undefined, act: StravaActivity |
   };
 }
 
-export const CardActual = memo(function CardActual({ ride, act, intervals, ftp, tss, plannedTss }: {
+export const CardActual = memo(function CardActual({ ride, act, intervals, ftp, ftpAt, tss, plannedTss }: {
   ride?: RideRecord;
   act?: StravaActivity;
   intervals?: Interval[];
   ftp: number;
+  /** FTP in effect at a time, for Strava activities (memoize it: this component is memoized) */
+  ftpAt?: (t: number) => number;
   /** TSS from the load model (covers Strava activities without power) */
   tss?: number;
   plannedTss?: number;
 }) {
-  const { series, rideFtp, hits, duration, tss: actualTss, np, avgPower: avgW, hr, maxHr, intensity } = useCardStats(ride, act, intervals, ftp, tss);
+  const { series, rideFtp, hits, duration, tss: actualTss, np, avgPower: avgW, hr, maxHr, intensity } = useCardStats(ride, act, intervals, ftp, tss, ftpAt);
 
   return (
     <div className="card-actual">

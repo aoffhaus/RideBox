@@ -8,6 +8,7 @@ import { formatDuration, intervalFtpFraction, plannedStats, toWatts, totalDurati
 import { CADENCE_COLOR } from './WorkoutChart';
 import { ActivityPowerCurve } from './PowerCurve';
 import { useRideCurve } from '../app/efforts';
+import { ftpAtTime } from '../training/ftp';
 
 const HR_COLOR = '#ff6b81';
 const TARGET_COLOR = '#f2c94c';
@@ -312,7 +313,8 @@ export function ActualDetail({ ride, act, intervals, settings, tss, compact, foc
   const curve = useRideCurve(ride, act, series);
   const [hl, setHl] = useState<[number, number] | null>(null);
   const start = ride?.startTime ?? act?.start ?? 0;
-  const ftp = ride?.ftp || settings.ftp;
+  // RideBox rides saved their FTP; Strava activities use the FTP in effect that day
+  const ftp = ride?.ftp || (act ? ftpAtTime(settings)(act.start) : settings.ftp);
   const st = useMemo(() => (series ? seriesStats(series, ftp) : null), [series, ftp]);
   const plan = useMemo(() => (intervals?.length ? plannedStats(intervals, ftp) : null), [intervals, ftp]);
   const isPlan = !!plan;

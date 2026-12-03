@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RideRecord } from '../src/app/recorder';
+import { ftpAtTime } from '../src/training/ftp';
 import { addDays, bestAverage, dayKey, daysBetween, estimateFtp, fitnessSeries, loadEntries, stravaTss, weeklyTotals } from '../src/training/load';
 import type { StravaActivity } from '../src/training/model';
 
@@ -62,6 +63,18 @@ describe('loadEntries', () => {
       190,
     );
     expect(entries.map((e) => e.id)).toEqual(['a', 'strava-79']);
+  });
+
+  it('scores Strava rides at the FTP in effect on their day, so raising FTP keeps old TSS', () => {
+    const old = act({ id: 'old', stravaId: 1, start: new Date(2026, 5, 1, 9).getTime(), weightedWatts: 200, deviceWatts: true });
+    const recent = act({ id: 'new', stravaId: 2, start: new Date(2026, 7, 1, 9).getTime(), weightedWatts: 200, deviceWatts: true });
+    const before: Parameters<typeof ftpAtTime>[0] = { ftp: 250, ftpHistory: [] };
+    // FTP raised to 280 on July 1
+    const after: Parameters<typeof ftpAtTime>[0] = { ftp: 280, ftpHistory: [{ from: '0000-01-01', ftp: 250 }, { from: '2026-07-01', ftp: 280 }] };
+    const tss = (s: typeof before) => Object.fromEntries(loadEntries([], [old, recent], ftpAtTime(s), 190).map((e) => [e.id, e.tss]));
+    expect(tss(after).old).toBeCloseTo(tss(before).old); // 64 at FTP 250
+    expect(tss(after).old).toBeCloseTo(64);
+    expect(tss(after).new).toBeCloseTo(100 * (200 / 280) ** 2);
   });
 });
 
