@@ -10,7 +10,7 @@ import {
 } from '../src/ble/parse';
 import { DEFAULT_RIDER, steadySpeed, stepSpeed } from '../src/physics/rider';
 import { generateRoute, ROUTE_PRESETS } from '../src/world/route';
-import { ArchTracker } from '../src/world/arches';
+import { projectGates } from '../src/world/gates';
 import { normalizedPower, summarize, type Sample } from '../src/app/recorder';
 import { rideToFit } from '../src/export/fit';
 import { Decoder, Stream } from '@garmin/fitsdk';
@@ -91,26 +91,23 @@ describe('routes', () => {
 });
 
 describe('arches', () => {
-  it('rider reaches the arch when the interval ends (varying speed on hills)', () => {
+  it('rider reaches the gate when the interval ends (varying speed on hills)', () => {
     const route = generateRoute('rolling', 1);
-    const arch = new ArchTracker();
     let v = 0;
     let d = 0;
     const intervalLen = 240;
     let maxErrAtEnd = 0;
     const dt = 1 / 30;
-    let prevGap = Infinity;
+    let gap = Infinity;
     for (let t = 0; t <= intervalLen + 1e-9; t += dt) {
       const remaining = Math.max(0, intervalLen - t);
       v = stepSpeed(v, 230, route.at(d).grade, dt, DEFAULT_RIDER);
       d += v * dt;
-      arch.update(dt, v);
-      const gap = arch.archDistance(d, remaining) - d;
-      // time-to-arch at current speed ≈ remaining (projection uses smoothed speed)
+      const [gate] = projectGates({ route, rider: DEFAULT_RIDER, from: d, speed: v, times: [remaining], powerAt: () => 230, maxAhead: 1e5 });
+      gap = gate! - d;
       if (remaining < 0.5) maxErrAtEnd = Math.max(maxErrAtEnd, gap / Math.max(v, 1));
-      prevGap = gap;
     }
-    expect(prevGap).toBeCloseTo(0, 5);
+    expect(gap).toBeCloseTo(0, 5);
     expect(maxErrAtEnd).toBeLessThan(0.5); // arrives within 0.5 s of interval end
   });
 });

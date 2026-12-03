@@ -3,7 +3,7 @@ import { WorkoutEngine, type EngineState } from '../workout/engine';
 import { intervalFtpFraction, zoneFor, type Workout } from '../workout/model';
 import { DEFAULT_RIDER, stepSpeed, type RiderParams } from '../physics/rider';
 import { ROUTE_PRESETS, generateRoute, rng, type Route, type RoutePresetId } from '../world/route';
-import { ArchTracker } from '../world/arches';
+import { projectGates } from '../world/gates';
 import { summarize, type Lap, type RideRecord, type Sample } from './recorder';
 import { rateWorkout, ZONE_NAMES } from '../training/levels';
 import type { PhotoKind } from './photos';
@@ -39,7 +39,11 @@ export interface Snapshot {
   workout?: EngineState;
   workoutDone: boolean;
   intervalStats?: IntervalStats;
-  /** Route distances (on the current route) of the gate ending this interval and the next one. */
+  /**
+   * Route distances (on the current route) of the gate ending this interval and the next
+   * one, projected by riding the terrain ahead at the planned power. Undefined while a
+   * gate is still beyond the look-ahead.
+   */
   archDistance?: number;
   nextArchDistance?: number;
   /** The gate ending this interval is a portal to another world. */
@@ -113,7 +117,6 @@ export class RideSession {
   /** screenshots taken by the ride screen; saved with the ride when it ends */
   readonly photos = new Map<PhotoKind, Blob>();
   readonly laps: Lap[] = [];
-  readonly arch = new ArchTracker();
   readonly rider: RiderParams;
 
   started = false;
@@ -123,6 +126,9 @@ export class RideSession {
   distance = 0;
   speed = 0;
   power = 0;
+  /** ~30 s average of your power, for projecting the gates of free and SIM intervals */
+  private avgPower = 0;
+  private gateCache?: { key: string; distances: (number | undefined)[] };
   cadence = 0;
   hr?: number;
   private powerHist: { t: number; p: number }[] = [];
@@ -238,7 +244,8 @@ export class RideSession {
       this.speed = stepSpeed(this.speed, this.power, pt.grade, dt, this.rider);
       this.distance += this.speed * dt;
     }
-    this.arch.update(dt, this.speed);
+    // recent average power: what you're likely to hold where the power is up to you
+    if (moving) this.avgPower += (this.power - this.avgPower) * (1 - Math.exp(-dt / 30));
 
     // Interval change → lap
     const st = this.engine?.state;
@@ -349,6 +356,41 @@ export class RideSession {
     if (!this.engine) this.closeLap(`Lap ${this.laps.length + 1}`);
   }
 
+  /**
+   * The power you'll ride at workout time t: the ERG target while ERG holds it,
+   * otherwise your recent average (or an easy guess before you've ridden much).
+   */
+  private projectedPower(t: number): number {
+    const w = this.ergOn ? this.engine?.targetAt(t) : null;
+    if (w != null) return w;
+    return this.avgPower >= 40 ? this.avgPower : 0.55 * this.opts.settings.ftp;
+  }
+
+  /**
+   * Route distances of gates `times` seconds from now, from riding the terrain ahead in
+   * the physics model at the projected power. Gates past the look-ahead (well under a
+   * lap, so none can wrap round a short loop onto you) are undefined. Cached until the
+   * ride, the workout or the controls change.
+   */
+  private gateDistances(times: number[]): (number | undefined)[] {
+    const e = this.engine!;
+    const rd = this.routeDistance;
+    const key = [times.join(','), rd, this.speed, this.routeEpoch, e.intensity, e.duration, this.ergOn, Math.round(this.avgPower)].join('|');
+    if (this.gateCache?.key === key) return this.gateCache.distances;
+    const now = e.elapsed;
+    const distances = projectGates({
+      route: this.route,
+      rider: this.rider,
+      from: rd,
+      speed: this.speed,
+      times,
+      powerAt: (t) => this.projectedPower(now + t),
+      maxAhead: this.route.length * GATE_HORIZON_LAPS,
+    });
+    this.gateCache = { key, distances };
+    return distances;
+  }
+
   snapshot(): Snapshot {
     const rd = this.routeDistance;
     const pt = this.route.at(rd);
@@ -360,31 +402,21 @@ export class RideSession {
     const upcoming: Snapshot['upcoming'] = [];
     const portal = this.portalOpen(st);
     if (workoutActive && st) {
-      // Gates are projected from your speed, so one far ahead swings around a lot, and
-      // on a loop shorter than the time left it wraps round and lands on (or behind)
-      // you. Only show the gates within the look-ahead: long intervals then carry no
-      // gates until they're near, and short ones still show the next few.
-      const horizon = rd + this.route.length * GATE_HORIZON_LAPS;
-      const within = (d: number) => d <= horizon;
-      const first = this.arch.archDistance(rd, st.remaining);
-      if (within(first)) archDistance = first;
-      // beyond a portal lies another world: nothing further to show on this route
-      if (archDistance != null && st.next && !portal) {
-        const second = this.arch.archDistance(rd, st.remaining + st.next.duration);
-        if (within(second)) nextArchDistance = second;
-      }
       const ivs = this.engine!.intervals;
-      let t = st.remaining;
-      for (let i = st.index + 1; i < ivs.length && upcoming.length < (portal ? 1 : 6); i++) {
-        const d = this.arch.archDistance(rd, t);
-        if (!within(d)) break;
-        upcoming.push({ index: i, distance: d, startsIn: t });
-        t += ivs[i].duration;
+      // the gates to place: the end of this interval, then the next few interval starts,
+      // then the finish (beyond a portal lies another world: only its own gate)
+      const wanted: number[] = [];
+      for (let i = st.index + 1; i < ivs.length && wanted.length < (portal ? 1 : 6); i++) wanted.push(i);
+      if (wanted.length < 6 && !portal && wanted.length === ivs.length - st.index - 1) wanted.push(ivs.length);
+      const startOf = (i: number) => (i < ivs.length ? ivs[i].start : this.engine!.duration);
+      const distances = this.gateDistances(wanted.map((i) => Math.max(0, startOf(i) - st.elapsed)));
+      archDistance = distances[0];
+      if (archDistance != null && st.next && !portal) nextArchDistance = distances[1];
+      for (let k = 0; k < wanted.length; k++) {
+        const d = distances[k];
+        if (d == null) break;
+        upcoming.push({ index: wanted[k], distance: d, startsIn: Math.max(0, startOf(wanted[k]) - st.elapsed) });
       }
-      // where the workout ends (useful to show the finish on the map)
-      const end = this.arch.archDistance(rd, t);
-      const reachedEnd = upcoming.length === ivs.length - st.index - 1;
-      if (upcoming.length < 6 && !portal && reachedEnd && within(end)) upcoming.push({ index: ivs.length, distance: end, startsIn: t });
     }
     return {
       started: this.started,
