@@ -27,7 +27,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   } catch {
     throw new ApiError(0, "Couldn't reach the server. Check your connection.");
   }
-  // Cloudflare Access answers an expired session with a redirect to its login page.
+  // a redirect or a non-JSON answer means the session is gone (or the page is stale)
   if (resp.redirected || resp.type === "opaqueredirect" || !(resp.headers.get("content-type") ?? "").includes("json")) {
     throw new ApiError(401, "Your sign-in expired. Reload the page to sign in again.");
   }
@@ -53,5 +53,5 @@ export const api = {
     call("PUT", `${BASE}/lubes/${id}`, b),
   deleteLube: (id: string) => call("DELETE", `${BASE}/lubes/${id}`),
   addQuickLink: (b: { chain_id: string; start_uses: number; note: string }) => call("POST", `${BASE}/quicklinks`, b),
-  saveSettings: (b: { chain_bikes?: string[]; default_bike_virtual_ride?: string }) => call("PUT", `${BASE}/settings`, b),
+  saveSettings: (b: { chain_bikes?: string[]; default_bike_virtual_ride?: string; effective_from?: string }) => call("PUT", `${BASE}/settings`, b),
 };

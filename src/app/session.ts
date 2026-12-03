@@ -5,6 +5,8 @@ import { DEFAULT_RIDER, stepSpeed, type RiderParams } from '../physics/rider';
 import { ROUTE_PRESETS, generateRoute, rng, type Route, type RoutePresetId } from '../world/route';
 import { ArchTracker } from '../world/arches';
 import { summarize, type Lap, type RideRecord, type Sample } from './recorder';
+import { rateWorkout, ZONE_NAMES } from '../training/levels';
+import type { PhotoKind } from './photos';
 import type { Settings } from '../storage/db';
 import { uid } from '../storage/db';
 
@@ -18,7 +20,6 @@ export interface IntervalStats {
 export interface Snapshot {
   started: boolean;
   paused: boolean;
-  autoPaused: boolean;
   elapsed: number; // ride (moving) time
   power: number; // instantaneous
   power3s: number;
@@ -103,15 +104,14 @@ export class RideSession {
   readonly engine?: WorkoutEngine;
   readonly startTime = Date.now();
   readonly samples: Sample[] = [];
+  /** screenshots taken by the ride screen; saved with the ride when it ends */
+  readonly photos = new Map<PhotoKind, Blob>();
   readonly laps: Lap[] = [];
   readonly arch = new ArchTracker();
   readonly rider: RiderParams;
 
   started = false;
   paused = false;
-  /** paused automatically because you stopped pedalling */
-  autoPaused = false;
-  private zeroSince = 0;
   ergOn = true;
   elapsed = 0;
   distance = 0;
@@ -126,6 +126,7 @@ export class RideSession {
   private lastControlAt = -1;
   private timer?: number;
   private lastTick = performance.now();
+  /** Running totals for the whole ride (not reset per interval). */
   private ivAcc = { p: 0, hr: 0, hrN: 0, cad: 0, cadN: 0, n: 0 };
   private listeners = new Set<() => void>();
   /** called when the planned workout finishes */
@@ -221,17 +222,7 @@ export class RideSession {
 
   /** Advance the simulation by dt seconds (exposed for tests). */
   tick(dt: number) {
-    // auto-pause after 3 s without power; resume as soon as you pedal
-    if (this.started) {
-      if (this.power < 5) {
-        this.zeroSince += dt;
-        if (this.zeroSince >= 3) this.autoPaused = true;
-      } else {
-        this.zeroSince = 0;
-        if (this.power > 20) this.autoPaused = false;
-      }
-    }
-    const moving = this.started && !this.paused && !this.autoPaused;
+    const moving = this.started && !this.paused;
     // was the gate ahead a portal? (as of the last tick, before the interval changed under it)
     const portalAhead = this.portalArmed;
     let pt = this.route.at(this.routeDistance);
@@ -253,7 +244,6 @@ export class RideSession {
         pt = this.route.at(this.routeDistance);
       }
       this.lastIntervalIndex = st.index;
-      this.ivAcc = { p: 0, hr: 0, hrN: 0, cad: 0, cadN: 0, n: 0 };
     }
     this.portalArmed = this.portalOpen(st);
     if (st?.finished && !this.completedFired) {
@@ -338,6 +328,11 @@ export class RideSession {
   skipInterval() {
     this.engine?.skip();
   }
+  /** Portal run: jump to another world right now, mid-interval (the workout carries on). */
+  changeWorld() {
+    if (!this.portalRand) return;
+    this.teleport(pickPortalJump(this.portalRand, this.route.preset.id));
+  }
   extendInterval(sec = 60) {
     this.engine?.extend(sec);
   }
@@ -373,8 +368,7 @@ export class RideSession {
     }
     return {
       started: this.started,
-      paused: this.paused || this.autoPaused,
-      autoPaused: this.autoPaused,
+      paused: this.paused,
       elapsed: this.elapsed,
       power: this.power,
       power3s: this.power3s,
@@ -412,10 +406,12 @@ export class RideSession {
     this.closeLap(this.engine ? this.intervalName(this.lastIntervalIndex) ?? 'Cool down' : undefined);
     const ftp = this.opts.settings.ftp;
     const workoutName = this.engine?.workout.name;
+    const focus = this.engine ? ZONE_NAMES[rateWorkout(this.engine.workout, ftp).zone] : undefined;
     return {
       id: uid(),
       name: workoutName ?? (this.portalRun ? 'Portal run' : `${this.route.preset.name} ride`),
       workoutName,
+      focus,
       // a portal run has no single route: it goes by the workout that was ridden
       routeName: this.portalRun ? workoutName ?? 'Portal run' : this.route.preset.name,
       startTime: this.startTime,

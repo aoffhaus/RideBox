@@ -30,6 +30,8 @@ import { ToolError, type JsonSchema, type Tool } from './protocol';
 
 export interface ToolCtx {
   db: D1Database;
+  /** the signed-in rider's user id: every read and write is scoped to it */
+  uid: string;
   /** the rider's data, loaded once per request */
   data: () => Promise<RiderData>;
 }
@@ -65,7 +67,7 @@ function derive(d: RiderData): Derived {
     const workouts = d.library.map((w) => w.workout);
     x = {
       workouts,
-      levels: computeLevels(d.rides, d.acts, d.calendar, workouts, d.settings.ftp, d.now, (t) => ftpOn(d.settings, dayKey(t))).levels,
+      levels: computeLevels(d.rides, d.acts, d.calendar, workouts, d.settings.ftp, d.now, (t) => ftpOn(d.settings, dayKey(t)), d.settings.ftpHistory).levels,
       entries: loadEntries(d.rides, d.acts, d.settings.ftp, d.settings.maxHr),
     };
     derivedCache.set(d, x);
@@ -147,7 +149,7 @@ function planFor(d: RiderData, date: DayKey): { plan?: TrainingPlan; phase?: str
 const SYNC_NOTE = 'Saved. Open browsers pick this up when the RideBox tab gets focus, or within 5 minutes.';
 
 async function save(ctx: ToolCtx, tool: string, summary: string, changes: Change[]) {
-  const ids = await saveChanges(ctx.db, tool, summary, changes);
+  const ids = await saveChanges(ctx.db, ctx.uid, tool, summary, changes);
   return { change_ids: ids, note: SYNC_NOTE };
 }
 
@@ -418,7 +420,7 @@ const getActivity: Tool<ToolCtx> = {
     const act = d.acts.find((a) => a.id === id);
     if (act) return actDetails(act, d);
     const lite = d.rides.find((r) => r.id === id);
-    const full = await readDoc<RideRecord>(ctx.db, 'rides', id);
+    const full = await readDoc<RideRecord>(ctx.db, ctx.uid, 'rides', id);
     if (!lite || !full) throw new ToolError(`No activity with id "${id}".`);
     const r = { ...full.value, startTime: shiftToLocal(d.timezone, full.value.startTime) };
     const laps = r.laps.slice(0, 80).map((lap, i) => {
@@ -782,7 +784,7 @@ const listChanges: Tool<ToolCtx> = {
   inputSchema: { properties: { limit: { type: 'integer', minimum: 1, maximum: 100, description: 'How many (default 20)' } }, additionalProperties: false },
   annotations: READ,
   async run(args, ctx) {
-    const rows = await recentChanges(ctx.db, Number(args.limit ?? 20));
+    const rows = await recentChanges(ctx.db, ctx.uid, Number(args.limit ?? 20));
     return { changes: rows.map((r) => ({ change_id: r.id, at: new Date(r.at).toISOString(), tool: r.tool, summary: r.summary, kind: r.store, record_id: r.doc_id, undone: !!r.undone })) };
   },
 };
@@ -794,14 +796,14 @@ const undoChange: Tool<ToolCtx> = {
   inputSchema: { required: ['change_id'], properties: { change_id: { type: 'integer', minimum: 1, description: 'From list_recent_changes or a tool result' } }, additionalProperties: false },
   annotations: WRITE,
   async run(args, ctx) {
-    const c = await getChange(ctx.db, Number(args.change_id));
+    const c = await getChange(ctx.db, ctx.uid, Number(args.change_id));
     if (!c) throw new ToolError(`No change ${String(args.change_id)}.`);
     if (c.undone) throw new ToolError(`Change ${c.id} was already undone.`);
-    const now = await currentJson(ctx.db, c.store, c.doc_id);
+    const now = await currentJson(ctx.db, ctx.uid, c.store, c.doc_id);
     const same = (a: string | null, b: string | null) => (a === null || b === null ? a === b : JSON.stringify(JSON.parse(a)) === JSON.stringify(JSON.parse(b)));
     if (!same(now, c.after)) throw new ToolError(`That ${c.store === 'kv' ? 'setting' : 'record'} has changed since (in the app or by a later change), so undoing would overwrite that. Undo later changes first, or make the change you want directly.`);
     const res = await save(ctx, 'undo_change', `Undid: ${c.summary}`, [{ store: c.store as Change['store'], id: c.doc_id, value: c.before === null ? null : JSON.parse(c.before) }]);
-    await markUndone(ctx.db, c.id);
+    await markUndone(ctx.db, ctx.uid, c.id);
     return { undone: c.summary, ...res };
   },
 };

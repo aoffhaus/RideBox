@@ -25,7 +25,7 @@ export async function deleteBlob(db: D1Database, key: string) {
   await db.prepare('DELETE FROM blob_chunks WHERE key = ?').bind(key).run();
 }
 
-export const SYNCED_STORES = ['workouts', 'rides', 'kv', 'calendar', 'plans', 'strava_acts', 'strava_streams'] as const;
+export const SYNCED_STORES = ['workouts', 'rides', 'kv', 'calendar', 'plans', 'strava_acts', 'strava_streams', 'guest_rides'] as const;
 export type SyncedStoreName = (typeof SYNCED_STORES)[number];
 const STORES = new Set<string>(SYNCED_STORES);
 
@@ -72,12 +72,12 @@ export function validDoc(d: unknown): d is DocIn {
 }
 
 /** GET /api/sync?since=<server_at> → changes at or after the cursor (callers dedupe). */
-export async function pull(env: SyncEnv, url: URL): Promise<Response> {
+export async function pull(env: SyncEnv, url: URL, uid: string): Promise<Response> {
   const since = Number(url.searchParams.get('since') ?? 0) || 0;
   const { results } = await env.DB.prepare(
-    'SELECT store, id, updated_at, deleted, blob, json, server_at FROM docs WHERE server_at >= ? ORDER BY server_at LIMIT ?',
+    'SELECT store, id, updated_at, deleted, blob, json, server_at FROM docs WHERE user_id = ? AND server_at >= ? ORDER BY server_at LIMIT ?',
   )
-    .bind(since, PAGE)
+    .bind(uid, since, PAGE)
     .all<{ store: string; id: string; updated_at: number; deleted: number; blob: string | null; json: string | null; server_at: number }>();
   const docs: DocOut[] = results.map((r) => ({
     store: r.store,
@@ -97,32 +97,34 @@ export async function pull(env: SyncEnv, url: URL): Promise<Response> {
  * (by client stamp). Browsers pick the change up on their next pull. Returns
  * false when the stored copy was newer and nothing changed.
  */
-export async function writeDoc(db: D1Database, d: DocIn): Promise<boolean> {
-  const prev = await db.prepare('SELECT updated_at, blob FROM docs WHERE store = ? AND id = ?').bind(d.store, d.id).first<{ updated_at: number; blob: string | null }>();
+export async function writeDoc(db: D1Database, uid: string, d: DocIn): Promise<boolean> {
+  const prev = await db
+    .prepare('SELECT updated_at, blob FROM docs WHERE user_id = ? AND store = ? AND id = ?')
+    .bind(uid, d.store, d.id).first<{ updated_at: number; blob: string | null }>();
   // the server has the same or a newer version; the client will pick it up on its next pull
   if (prev && prev.updated_at >= d.updated_at) return false;
   let blob: string | null = null;
   let body: string | null = d.deleted ? null : d.json!;
   if (body && body.length > BLOB_THRESHOLD) {
-    blob = `docs/${d.store}/${encodeURIComponent(d.id)}/${d.updated_at}`;
+    blob = `u/${encodeURIComponent(uid)}/docs/${d.store}/${encodeURIComponent(d.id)}/${d.updated_at}`;
     await putBlob(db, blob, body);
     body = null;
   }
   await db
     .prepare(
-      `INSERT INTO docs (store, id, updated_at, deleted, blob, json, server_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (store, id) DO UPDATE SET updated_at = excluded.updated_at, deleted = excluded.deleted,
+      `INSERT INTO docs (user_id, store, id, updated_at, deleted, blob, json, server_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, store, id) DO UPDATE SET updated_at = excluded.updated_at, deleted = excluded.deleted,
          blob = excluded.blob, json = excluded.json, server_at = excluded.server_at
        WHERE excluded.updated_at > docs.updated_at`,
     )
-    .bind(d.store, d.id, d.updated_at, d.deleted ? 1 : 0, blob, body, Date.now())
+    .bind(uid, d.store, d.id, d.updated_at, d.deleted ? 1 : 0, blob, body, Date.now())
     .run();
   if (prev?.blob && prev.blob !== blob) await deleteBlob(db, prev.blob);
   return true;
 }
 
 /** POST /api/sync {docs:[…]} → upserts each doc unless the server already has a newer write. */
-export async function push(env: SyncEnv, req: Request): Promise<Response> {
+export async function push(env: SyncEnv, req: Request, uid: string): Promise<Response> {
   const body = (await req.json().catch(() => null)) as { docs?: unknown[] } | null;
   if (!body || !Array.isArray(body.docs)) return json({ error: 'Expected {docs: [...]}' }, 400);
   const accepted: string[] = [];
@@ -132,17 +134,17 @@ export async function push(env: SyncEnv, req: Request): Promise<Response> {
       rejected.push(String((d as DocIn)?.id ?? '?'));
       continue;
     }
-    await writeDoc(env.DB, d);
+    await writeDoc(env.DB, uid, d);
     accepted.push(d.id);
   }
   return json({ accepted, rejected });
 }
 
 /** GET /api/blob?store=&id= → a large record's JSON. */
-export async function blob(env: SyncEnv, url: URL): Promise<Response> {
+export async function blob(env: SyncEnv, url: URL, uid: string): Promise<Response> {
   const store = url.searchParams.get('store') ?? '';
   const id = url.searchParams.get('id') ?? '';
-  const row = await env.DB.prepare('SELECT blob FROM docs WHERE store = ? AND id = ?').bind(store, id).first<{ blob: string | null }>();
+  const row = await env.DB.prepare('SELECT blob FROM docs WHERE user_id = ? AND store = ? AND id = ?').bind(uid, store, id).first<{ blob: string | null }>();
   if (!row?.blob) return json({ error: 'Not found' }, 404);
   const body = await getBlob(env.DB, row.blob);
   if (body == null) return json({ error: 'Not found' }, 404);

@@ -72,8 +72,8 @@ async function rowBody(db: D1Database, r: Pick<DocRow, 'json' | 'blob'>): Promis
   return r.blob ? getBlob(db, r.blob) : r.json;
 }
 
-export async function readStore<T>(db: D1Database, store: SyncedStoreName): Promise<T[]> {
-  const { results } = await db.prepare('SELECT id, json, blob, updated_at FROM docs WHERE store = ? AND deleted = 0').bind(store).all<DocRow>();
+export async function readStore<T>(db: D1Database, uid: string, store: SyncedStoreName): Promise<T[]> {
+  const { results } = await db.prepare('SELECT id, json, blob, updated_at FROM docs WHERE user_id = ? AND store = ? AND deleted = 0').bind(uid, store).all<DocRow>();
   const out: T[] = [];
   for (const r of results) {
     const body = await rowBody(db, r);
@@ -82,8 +82,8 @@ export async function readStore<T>(db: D1Database, store: SyncedStoreName): Prom
   return out;
 }
 
-export async function readDoc<T>(db: D1Database, store: SyncedStoreName, id: string): Promise<{ value: T; updated_at: number } | null> {
-  const r = await db.prepare('SELECT id, json, blob, updated_at FROM docs WHERE store = ? AND id = ? AND deleted = 0').bind(store, id).first<DocRow>();
+export async function readDoc<T>(db: D1Database, uid: string, store: SyncedStoreName, id: string): Promise<{ value: T; updated_at: number } | null> {
+  const r = await db.prepare('SELECT id, json, blob, updated_at FROM docs WHERE user_id = ? AND store = ? AND id = ? AND deleted = 0').bind(uid, store, id).first<DocRow>();
   if (!r) return null;
   const body = await rowBody(db, r);
   return body ? { value: JSON.parse(body) as T, updated_at: r.updated_at } : null;
@@ -105,52 +105,52 @@ export function fromLite(l: LiteRide): RideRecord {
 /** Rides indexed per call: each needs its full record parsed once, so spread big backlogs over a few calls. */
 const INDEX_PER_CALL = 25;
 
-export async function loadRides(db: D1Database): Promise<{ rides: RideRecord[]; pending: number }> {
+export async function loadRides(db: D1Database, uid: string): Promise<{ rides: RideRecord[]; pending: number }> {
   const [{ results: docs }, { results: cached }] = await Promise.all([
-    db.prepare("SELECT id, updated_at FROM docs WHERE store = 'rides' AND deleted = 0").all<{ id: string; updated_at: number }>(),
-    db.prepare('SELECT id, updated_at, json FROM ride_cache').all<{ id: string; updated_at: number; json: string }>(),
+    db.prepare("SELECT id, updated_at FROM docs WHERE user_id = ? AND store = 'rides' AND deleted = 0").bind(uid).all<{ id: string; updated_at: number }>(),
+    db.prepare('SELECT id, updated_at, json FROM ride_cache WHERE user_id = ?').bind(uid).all<{ id: string; updated_at: number; json: string }>(),
   ]);
   const cache = new Map(cached.map((c) => [c.id, c]));
   const live = new Set(docs.map((d) => d.id));
   const stale = docs.filter((d) => cache.get(d.id)?.updated_at !== d.updated_at);
   for (const d of stale.slice(0, INDEX_PER_CALL)) {
-    const full = await readDoc<RideRecord>(db, 'rides', d.id);
+    const full = await readDoc<RideRecord>(db, uid, 'rides', d.id);
     if (!full) continue;
     const json = JSON.stringify(toLite(full.value));
-    await db.prepare('INSERT INTO ride_cache (id, updated_at, json) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET updated_at = excluded.updated_at, json = excluded.json').bind(d.id, full.updated_at, json).run();
+    await db.prepare('INSERT INTO ride_cache (user_id, id, updated_at, json) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, id) DO UPDATE SET updated_at = excluded.updated_at, json = excluded.json').bind(uid, d.id, full.updated_at, json).run();
     cache.set(d.id, { id: d.id, updated_at: full.updated_at, json });
   }
   const gone = cached.filter((c) => !live.has(c.id)).map((c) => c.id);
-  for (const id of gone) await db.prepare('DELETE FROM ride_cache WHERE id = ?').bind(id).run();
+  for (const id of gone) await db.prepare('DELETE FROM ride_cache WHERE user_id = ? AND id = ?').bind(uid, id).run();
   const rides = [...cache.values()].filter((c) => live.has(c.id)).map((c) => fromLite(JSON.parse(c.json) as LiteRide));
   return { rides: rides.sort((a, b) => b.startTime - a.startTime), pending: Math.max(0, stale.length - INDEX_PER_CALL) };
 }
 
-async function kvValue<T>(db: D1Database, key: string): Promise<T | undefined> {
-  const d = await readDoc<T>(db, 'kv', key);
+async function kvValue<T>(db: D1Database, uid: string, key: string): Promise<T | undefined> {
+  const d = await readDoc<T>(db, uid, 'kv', key);
   return d?.value;
 }
 
-export async function loadSettings(db: D1Database): Promise<Settings> {
-  return { ...DEFAULT_SETTINGS, ...((await kvValue<Partial<Settings>>(db, 'settings')) ?? {}) };
+export async function loadSettings(db: D1Database, uid: string): Promise<Settings> {
+  return { ...DEFAULT_SETTINGS, ...((await kvValue<Partial<Settings>>(db, uid, 'settings')) ?? {}) };
 }
 
 /** The rider's time zone: what the app last saved, else RIDER_TIMEZONE, else UTC. */
-export async function loadTimeZone(db: D1Database, fallback?: string): Promise<string> {
-  const tz = await kvValue<string>(db, 'timezone');
+export async function loadTimeZone(db: D1Database, uid: string, fallback?: string): Promise<string> {
+  const tz = await kvValue<string>(db, uid, 'timezone');
   if (validTimeZone(tz)) return tz;
   return validTimeZone(fallback) ? fallback : 'UTC';
 }
 
-export async function loadRiderData(db: D1Database, fallbackTz?: string): Promise<RiderData> {
+export async function loadRiderData(db: D1Database, uid: string, fallbackTz?: string): Promise<RiderData> {
   const [settings, timezone, ridesRes, acts, calendar, plans, library] = await Promise.all([
-    loadSettings(db),
-    loadTimeZone(db, fallbackTz),
-    loadRides(db),
-    readStore<StravaActivity>(db, 'strava_acts'),
-    readStore<PlannedWorkout>(db, 'calendar'),
-    readStore<TrainingPlan>(db, 'plans'),
-    readStore<StoredWorkout>(db, 'workouts'),
+    loadSettings(db, uid),
+    loadTimeZone(db, uid, fallbackTz),
+    loadRides(db, uid),
+    readStore<StravaActivity>(db, uid, 'strava_acts'),
+    readStore<PlannedWorkout>(db, uid, 'calendar'),
+    readStore<TrainingPlan>(db, uid, 'plans'),
+    readStore<StoredWorkout>(db, uid, 'workouts'),
   ]);
   const now = shiftToLocal(timezone, Date.now());
   const today = dayKey(now);
@@ -186,17 +186,17 @@ export interface Change {
  * one. Stamps are at least the stored stamp + 1, so a browser clock running
  * slightly ahead of the Worker's can't make the change silently lose.
  */
-export async function saveChanges(db: D1Database, tool: string, summary: string, changes: Change[]): Promise<number[]> {
+export async function saveChanges(db: D1Database, uid: string, tool: string, summary: string, changes: Change[]): Promise<number[]> {
   const ids: number[] = [];
   for (const c of changes) {
-    const prev = await db.prepare('SELECT updated_at, deleted, json, blob FROM docs WHERE store = ? AND id = ?').bind(c.store, c.id).first<DocRow & { deleted: number }>();
+    const prev = await db.prepare('SELECT updated_at, deleted, json, blob FROM docs WHERE user_id = ? AND store = ? AND id = ?').bind(uid, c.store, c.id).first<DocRow & { deleted: number }>();
     const before = prev && !prev.deleted ? await rowBody(db, prev) : null;
     const updated_at = Math.max(Date.now(), (prev?.updated_at ?? 0) + 1);
     const after = c.value === null ? null : JSON.stringify(c.value);
-    await writeDoc(db, after === null ? { store: c.store, id: c.id, updated_at, deleted: true } : { store: c.store, id: c.id, updated_at, json: after });
+    await writeDoc(db, uid, after === null ? { store: c.store, id: c.id, updated_at, deleted: true } : { store: c.store, id: c.id, updated_at, json: after });
     const row = await db
-      .prepare('INSERT INTO mcp_changes (at, tool, summary, store, doc_id, before, after) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
-      .bind(Date.now(), tool, summary, c.store, c.id, before, after)
+      .prepare('INSERT INTO mcp_changes (user_id, at, tool, summary, store, doc_id, before, after) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+      .bind(uid, Date.now(), tool, summary, c.store, c.id, before, after)
       .first<{ id: number }>();
     if (row) ids.push(row.id);
   }
@@ -215,21 +215,21 @@ export interface ChangeRow {
   undone: number;
 }
 
-export async function recentChanges(db: D1Database, limit: number): Promise<ChangeRow[]> {
-  const { results } = await db.prepare('SELECT * FROM mcp_changes ORDER BY id DESC LIMIT ?').bind(limit).all<ChangeRow>();
+export async function recentChanges(db: D1Database, uid: string, limit: number): Promise<ChangeRow[]> {
+  const { results } = await db.prepare('SELECT * FROM mcp_changes WHERE user_id = ? ORDER BY id DESC LIMIT ?').bind(uid, limit).all<ChangeRow>();
   return results;
 }
 
-export async function getChange(db: D1Database, id: number): Promise<ChangeRow | null> {
-  return db.prepare('SELECT * FROM mcp_changes WHERE id = ?').bind(id).first<ChangeRow>();
+export async function getChange(db: D1Database, uid: string, id: number): Promise<ChangeRow | null> {
+  return db.prepare('SELECT * FROM mcp_changes WHERE user_id = ? AND id = ?').bind(uid, id).first<ChangeRow>();
 }
 
-export async function markUndone(db: D1Database, id: number) {
-  await db.prepare('UPDATE mcp_changes SET undone = 1 WHERE id = ?').bind(id).run();
+export async function markUndone(db: D1Database, uid: string, id: number) {
+  await db.prepare('UPDATE mcp_changes SET undone = 1 WHERE user_id = ? AND id = ?').bind(uid, id).run();
 }
 
 /** The stored record's JSON now (null when missing or deleted). */
-export async function currentJson(db: D1Database, store: string, id: string): Promise<string | null> {
-  const r = await db.prepare('SELECT deleted, json, blob FROM docs WHERE store = ? AND id = ?').bind(store, id).first<DocRow & { deleted: number }>();
+export async function currentJson(db: D1Database, uid: string, store: string, id: string): Promise<string | null> {
+  const r = await db.prepare('SELECT deleted, json, blob FROM docs WHERE user_id = ? AND store = ? AND id = ?').bind(uid, store, id).first<DocRow & { deleted: number }>();
   return r && !r.deleted ? rowBody(db, r) : null;
 }

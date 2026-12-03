@@ -6,17 +6,20 @@ import { formatDuration } from '../workout/model';
 import { distUnit, fmtDist, r0 } from './format';
 import { StravaButton } from './StravaButton';
 
-export function History({ rides, settings, stravaConnected, onOpen, onChange }: {
+export function History({ rides, settings, stravaConnected, onOpen, onChange, onDelete = (r) => deleteRide(r.id), title = 'History' }: {
   rides: RideRecord[];
+  /** deletes a ride (default: from the owner's rides) */
+  onDelete?: (r: RideRecord) => Promise<void>;
+  title?: string;
   settings: Settings;
   stravaConnected: boolean;
   onOpen: (r: RideRecord) => void;
   onChange: () => void;
 }) {
-  if (!rides.length) return <div className="page"><h2>History</h2><p className="muted">No rides yet.</p></div>;
+  if (!rides.length) return <div className="page"><h2>{title}</h2><p className="muted">No rides yet.</p></div>;
   return (
     <div className="page">
-      <h2>History</h2>
+      <h2>{title}</h2>
       <table className="laps history">
         <thead>
           <tr>
@@ -52,7 +55,7 @@ export function History({ rides, settings, stravaConnected, onOpen, onChange }: 
                   className="danger-text"
                   onClick={async () => {
                     if (confirm('Delete this ride?')) {
-                      await deleteRide(r.id);
+                      await onDelete(r);
                       onChange();
                     }
                   }}

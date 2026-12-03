@@ -11,12 +11,15 @@ export { DEFAULT_SETTINGS, reactLabel, uid, type Settings, type StoredWorkout } 
 // backend by ./sync.ts when the app is served from there. Every write here stamps
 // the record and marks it dirty so the sync engine can push it.
 
-export const SYNCED_STORES = ['workouts', 'rides', 'kv', 'calendar', 'plans', 'strava_acts', 'strava_streams'] as const;
+// guest_rides: rides recorded under a guest profile (src/storage/profiles.ts). They live in
+// their own store so the owner's fitness, levels, best efforts, calendar and the Claude
+// connector, which all read 'rides', never see them.
+export const SYNCED_STORES = ['workouts', 'rides', 'kv', 'calendar', 'plans', 'strava_acts', 'strava_streams', 'guest_rides'] as const;
 export type SyncedStore = (typeof SYNCED_STORES)[number];
 
 let dbp: Promise<IDBPDatabase> | null = null;
 export function db() {
-  dbp ??= openDB('ridebox', 3, {
+  dbp ??= openDB('ridebox', 5, {
     upgrade(d, oldVersion) {
       if (oldVersion < 1) {
         d.createObjectStore('workouts', { keyPath: 'id' });
@@ -32,6 +35,10 @@ export function db() {
       }
       // second-by-second Strava data, downloaded once per activity
       if (oldVersion < 3) d.createObjectStore('strava_streams', { keyPath: 'id' });
+      // ride screenshots (Blobs), keyed by ride id; local-only, not synced
+      if (oldVersion < 4) d.createObjectStore('ride_photos');
+      // rides of guest profiles, kept apart from the owner's
+      if (oldVersion < 5) d.createObjectStore('guest_rides', { keyPath: 'id' });
     },
   });
   return dbp;
@@ -105,6 +112,15 @@ export async function saveRide(r: RideRecord) {
 }
 export async function deleteRide(id: string) {
   await del('rides', id);
+  await (await db()).delete('ride_photos', id);
+}
+
+/** Screenshots from a ride, kept on this device only (see src/app/photos.ts). */
+export async function saveRidePhotos(rideId: string, photos: Blob[]) {
+  if (photos.length) await (await db()).put('ride_photos', photos, rideId);
+}
+export async function getRidePhotos(rideId: string): Promise<Blob[]> {
+  return ((await (await db()).get('ride_photos', rideId)) as Blob[] | undefined) ?? [];
 }
 
 export async function getFlag(key: string): Promise<unknown> {

@@ -1,9 +1,10 @@
 // Chain tracker API, served by the RideBox Worker under /api/chain-tracker/*.
 //
-// Ported from the standalone chain-tracker Worker. RideBox's index.ts has
-// already checked Cloudflare Access before anything here runs, and Strava
+// Ported from the standalone chain-tracker Worker. RideBox's app.ts has
+// already checked the rider's session before anything here runs, and Strava
 // goes through RideBox's own sign-in (the strava_auth table), so this file
-// holds only the chain tracker's records, the ride cache and its sync.
+// holds only the chain tracker's records, the ride cache and its sync, all
+// scoped to the signed-in user.
 
 import type { NewInstall } from "../../src/chains/types";
 import { d1Store, type AuthStore, type StravaEnv } from "../strava";
@@ -90,24 +91,24 @@ export function sharedTokens(auth: AuthStore): TokenStore {
   };
 }
 
-function stravaClient(env: ChainEnv): StravaClient {
+function stravaClient(env: ChainEnv, uid: string): StravaClient {
   if (!stravaConfigured(env)) throw new HttpError(500, "Strava isn't set up: add STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET as Worker secrets.");
-  return new StravaClient(env.STRAVA_CLIENT_ID!.trim(), env.STRAVA_CLIENT_SECRET!.trim(), sharedTokens(d1Store(env.DB)));
+  return new StravaClient(env.STRAVA_CLIENT_ID!.trim(), env.STRAVA_CLIENT_SECRET!.trim(), sharedTokens(d1Store(env.DB, uid)));
 }
 
 /** RideBox's Strava connection (null when not set up or not connected). */
-async function stravaAuth(env: ChainEnv): Promise<{ scope: string } | null> {
+async function stravaAuth(env: ChainEnv, uid: string): Promise<{ scope: string } | null> {
   if (!stravaConfigured(env)) return null;
-  const a = await d1Store(env.DB).get();
+  const a = await d1Store(env.DB, uid).get();
   return a ? { scope: a.scope } : null;
 }
 
 // ---- routes --------------------------------------------------------------
 
-async function handleApi(req: Request, env: ChainEnv, url: URL, user: string): Promise<Response> {
+async function handleApi(req: Request, env: ChainEnv, url: URL, user: string, uid: string): Promise<Response> {
   const path = url.pathname.replace(/\/+$/, "").slice(CHAIN_API.length);
   const method = req.method;
-  const db = new Db(env.DB);
+  const db = new Db(env.DB, uid);
 
   if (method !== "GET") {
     const origin = req.headers.get("origin");
@@ -115,7 +116,7 @@ async function handleApi(req: Request, env: ChainEnv, url: URL, user: string): P
   }
 
   if (method === "GET" && path === "/data") {
-    return json(await db.all(await stravaAuth(env), user));
+    return json(await db.all(await stravaAuth(env, uid), user));
   }
   if (method === "GET" && path === "/export") {
     const data = await db.exportAll();
@@ -133,7 +134,7 @@ async function handleApi(req: Request, env: ChainEnv, url: URL, user: string): P
 
   if (resource === "sync" && method === "POST" && !id) {
     const b = await readBody(req);
-    const client = stravaClient(env);
+    const client = stravaClient(env, uid);
     if (b.rebuild === true) await db.clearRideCache();
     return json(await syncStep(db, client, { force: b.force === true || b.rebuild === true }));
   }
@@ -266,7 +267,13 @@ async function handleApi(req: Request, env: ChainEnv, url: URL, user: string): P
       await db.setSetting("chain_bikes", [...new Set(list as string[])].sort().join(","));
     }
     if ("default_bike_virtual_ride" in b) {
-      await db.setSetting("default_bike_virtual_ride", str(b, "default_bike_virtual_ride", { max: 40 }));
+      const bike = str(b, "default_bike_virtual_ride", { max: 40 });
+      const history = (await db.settings()).virtual_bike_history;
+      // The first choice covers all past rides; later ones start at the given time (default now).
+      const from = history.length === 0 ? "" : "effective_from" in b ? iso(b, "effective_from") : new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+      const next = [...history.filter((h) => h.from !== from), { from, bike_id: bike }].sort((a, c) => a.from.localeCompare(c.from));
+      await db.setSetting("virtual_bike_history", JSON.stringify(next));
+      await db.setSetting("default_bike_virtual_ride", next[next.length - 1].bike_id);
     }
     return json({ ok: true });
   }
@@ -274,10 +281,10 @@ async function handleApi(req: Request, env: ChainEnv, url: URL, user: string): P
   throw new HttpError(405, "Method not allowed");
 }
 
-/** Handles /api/chain-tracker/*. `user` is the email Cloudflare Access signed in. */
-export async function chainTracker(req: Request, env: ChainEnv, url: URL, user: string): Promise<Response> {
+/** Handles /api/chain-tracker/*. `user` is the signed-in email (shown in the UI), `uid` the account whose data it reads. */
+export async function chainTracker(req: Request, env: ChainEnv, url: URL, user: string, uid: string): Promise<Response> {
   try {
-    return await handleApi(req, env, url, user);
+    return await handleApi(req, env, url, user, uid);
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
     console.error(`${req.method} ${url.pathname}`, e);
@@ -285,9 +292,16 @@ export async function chainTracker(req: Request, env: ChainEnv, url: URL, user: 
   }
 }
 
-/** Cron: one sync step, if Strava is connected and a sync is due. */
+/** Cron: one sync step for each user with Strava connected, when their sync is due. */
 export async function scheduledChainSync(env: ChainEnv): Promise<void> {
-  if (!(await stravaAuth(env))) return;
-  const r = await syncStep(new Db(env.DB), stravaClient(env));
-  if (!r.ok) console.warn(`Scheduled chain sync: ${r.message}`);
+  if (!stravaConfigured(env)) return;
+  const { results } = await env.DB.prepare("SELECT user_id FROM strava_auth").all<{ user_id: string }>();
+  for (const { user_id } of results) {
+    try {
+      const r = await syncStep(new Db(env.DB, user_id), stravaClient(env, user_id));
+      if (!r.ok) console.warn(`Scheduled chain sync (${user_id}): ${r.message}`);
+    } catch (e) {
+      console.error(`Scheduled chain sync (${user_id})`, e);
+    }
+  }
 }

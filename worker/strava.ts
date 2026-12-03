@@ -18,6 +18,8 @@ export interface StravaAuth {
   expires_at: number;
   athlete_name: string | null;
   scope: string;
+  /** Strava's athlete id (null for connections made before it was recorded) */
+  athlete_id?: number | null;
 }
 
 /** Token storage (D1 in production, a stub in tests). */
@@ -27,20 +29,21 @@ export interface AuthStore {
   clear(): Promise<void>;
 }
 
-export const d1Store = (db: D1Database): AuthStore => ({
-  get: () => db.prepare('SELECT access_token, refresh_token, expires_at, athlete_name, scope FROM strava_auth WHERE id = 1').first<StravaAuth>(),
+export const d1Store = (db: D1Database, uid: string): AuthStore => ({
+  get: () =>
+    db.prepare('SELECT athlete_id, access_token, refresh_token, expires_at, athlete_name, scope FROM strava_auth WHERE user_id = ?').bind(uid).first<StravaAuth>(),
   put: async (a) => {
     await db
       .prepare(
-        `INSERT INTO strava_auth (id, access_token, refresh_token, expires_at, athlete_name, scope) VALUES (1, ?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET access_token = excluded.access_token, refresh_token = excluded.refresh_token,
+        `INSERT INTO strava_auth (user_id, athlete_id, access_token, refresh_token, expires_at, athlete_name, scope) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id) DO UPDATE SET athlete_id = excluded.athlete_id, access_token = excluded.access_token, refresh_token = excluded.refresh_token,
            expires_at = excluded.expires_at, athlete_name = excluded.athlete_name, scope = excluded.scope`,
       )
-      .bind(a.access_token, a.refresh_token, a.expires_at, a.athlete_name, a.scope)
+      .bind(uid, a.athlete_id ?? null, a.access_token, a.refresh_token, a.expires_at, a.athlete_name, a.scope)
       .run();
   },
   clear: async () => {
-    await db.prepare('DELETE FROM strava_auth').run();
+    await db.prepare('DELETE FROM strava_auth WHERE user_id = ?').bind(uid).run();
   },
 });
 
@@ -71,7 +74,7 @@ interface TokenResponse {
   access_token: string;
   refresh_token: string;
   expires_at: number;
-  athlete?: { firstname?: string; lastname?: string };
+  athlete?: { id?: number; firstname?: string; lastname?: string };
   message?: string;
 }
 
@@ -101,7 +104,7 @@ function cookie(req: Request, name: string) {
 }
 
 /** Handles /api/strava/*. `sub` is the part after /api/strava/. */
-export async function strava(env: StravaEnv, req: Request, url: URL, sub: string, store: AuthStore = d1Store(env.DB)): Promise<Response> {
+export async function strava(env: StravaEnv, req: Request, url: URL, sub: string, store: AuthStore): Promise<Response> {
   if (sub === 'status' && req.method === 'GET') {
     const a = configured(env) ? await store.get() : null;
     return json({ configured: configured(env), connected: !!a, athleteName: a?.athlete_name ?? undefined, scope: a?.scope ?? '' });
@@ -138,9 +141,12 @@ export async function strava(env: StravaEnv, req: Request, url: URL, sub: string
     try {
       const t = await tokenRequest(env, { grant_type: 'authorization_code', code: url.searchParams.get('code') ?? '' });
       const athlete = [t.athlete?.firstname, t.athlete?.lastname].filter(Boolean).join(' ') || null;
-      await store.put({ access_token: t.access_token, refresh_token: t.refresh_token, expires_at: t.expires_at, athlete_name: athlete, scope });
+      await store.put({ athlete_id: t.athlete?.id ?? null, access_token: t.access_token, refresh_token: t.refresh_token, expires_at: t.expires_at, athlete_name: athlete, scope });
       return back({ strava: 'connected' });
     } catch (e) {
+      if (/UNIQUE constraint failed: strava_auth\.athlete_id/.test((e as Error).message)) {
+        return back({ strava: 'error', message: 'That Strava account is already connected to another RideBox account.' });
+      }
       return back({ strava: 'error', message: (e as Error).message });
     }
   }

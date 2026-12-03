@@ -30,7 +30,7 @@ export function LevelsCard({ levels, history }: { levels: Levels; history: Level
       <div className="card-title">Progression levels</div>
       <p className="muted small">
         How hard a workout you can handle in each zone (1–10). Your first workout in a zone sets its level; completing workouts at or above it raises
-        it, and zones you skip for a month slowly slip. The coach uses these to pick workouts that are hard enough, but not too hard.
+        it, and zones you skip for a month slowly slip. When your FTP changes, each zone is reset as if its last ride had been judged at the new FTP, so a higher FTP lowers your levels. The coach uses these to pick workouts that are hard enough, but not too hard.
       </p>
       <div className="levels">
         {LEVEL_ZONES.map((z) => (
