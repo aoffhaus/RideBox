@@ -163,6 +163,8 @@ export function MiniMap({ session, settings, snap }: { session: RideSession; set
           from = up.distance;
           color = ivColor(ivs[up.index], ftp);
         }
+        // the next gate is still beyond the look-ahead (a long interval): tint the road in view
+        if (!s.upcoming.length) segs.push({ from, to: d + ahead * 1.6, color });
         sg.globalAlpha = 0.9;
         for (const sg2 of segs) {
           if (sg2.to - sg2.from < 0.5) continue;

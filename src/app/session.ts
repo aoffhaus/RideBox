@@ -88,6 +88,12 @@ export function pickPortalJump(rand: () => number, current: RoutePresetId): Port
  * 1 Hz recorder together. Runs on its own timer so it keeps going even if
  * the 3D view is throttled.
  */
+/**
+ * How far ahead (as a fraction of a lap) interval gates are shown. Well under one lap,
+ * so a projected gate can never wrap round the loop onto the rider.
+ */
+export const GATE_HORIZON_LAPS = 0.4;
+
 export class RideSession {
   /** The route you're on; replaced when a portal moves you to another world. */
   route: Route;
@@ -354,17 +360,31 @@ export class RideSession {
     const upcoming: Snapshot['upcoming'] = [];
     const portal = this.portalOpen(st);
     if (workoutActive && st) {
-      archDistance = this.arch.archDistance(rd, st.remaining);
+      // Gates are projected from your speed, so one far ahead swings around a lot, and
+      // on a loop shorter than the time left it wraps round and lands on (or behind)
+      // you. Only show the gates within the look-ahead: long intervals then carry no
+      // gates until they're near, and short ones still show the next few.
+      const horizon = rd + this.route.length * GATE_HORIZON_LAPS;
+      const within = (d: number) => d <= horizon;
+      const first = this.arch.archDistance(rd, st.remaining);
+      if (within(first)) archDistance = first;
       // beyond a portal lies another world: nothing further to show on this route
-      if (st.next && !portal) nextArchDistance = this.arch.archDistance(rd, st.remaining + st.next.duration);
+      if (archDistance != null && st.next && !portal) {
+        const second = this.arch.archDistance(rd, st.remaining + st.next.duration);
+        if (within(second)) nextArchDistance = second;
+      }
       const ivs = this.engine!.intervals;
       let t = st.remaining;
       for (let i = st.index + 1; i < ivs.length && upcoming.length < (portal ? 1 : 6); i++) {
-        upcoming.push({ index: i, distance: this.arch.archDistance(rd, t), startsIn: t });
+        const d = this.arch.archDistance(rd, t);
+        if (!within(d)) break;
+        upcoming.push({ index: i, distance: d, startsIn: t });
         t += ivs[i].duration;
       }
       // where the workout ends (useful to show the finish on the map)
-      if (upcoming.length < 6 && !portal) upcoming.push({ index: ivs.length, distance: this.arch.archDistance(rd, t), startsIn: t });
+      const end = this.arch.archDistance(rd, t);
+      const reachedEnd = upcoming.length === ivs.length - st.index - 1;
+      if (upcoming.length < 6 && !portal && reachedEnd && within(end)) upcoming.push({ index: ivs.length, distance: end, startsIn: t });
     }
     return {
       started: this.started,
