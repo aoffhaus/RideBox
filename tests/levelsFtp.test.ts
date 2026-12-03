@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RideRecord } from '../src/app/recorder';
-import { computeLevels, ftpChanges, rateWorkout, ratingsWhenRidden } from '../src/training/levels';
+import { computeLevels, ftpChanges, levelAtFtp, rateWorkout, ratingsWhenRidden } from '../src/training/levels';
 import type { FtpChange } from '../src/storage/types';
 import { parseText } from '../src/workout/parsers';
 
@@ -10,6 +10,8 @@ const at = (m: number, d: number) => new Date(2026, m, d, 18).getTime();
 const day = (m: number, d: number) => `2026-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
 const thr = parseText('# Thr\n10m 55%\n2x(20m 100%, 5m 50%)\n5m 50%');
+/** How far a zone's level falls when FTP goes from `from` to `to` after a ride of `w` judged at `from`. */
+const drop = (w: typeof thr, zone: 'threshold' | 'vo2max', from: number, to: number) => levelAtFtp(w, from, from, zone) - levelAtFtp(w, from, to, zone);
 const vo2 = parseText('# VO2\n10m 55%\n5x(3m 120%, 3m 50%)\n5m 50%');
 
 /** A ride of a %FTP workout that held every target, at `ftp`. */
@@ -36,20 +38,22 @@ describe('FTP change resets progression levels', () => {
   const r1 = ride('r1', 'Thr', at(0, 5));
   const start = rateWorkout(thr, 250).level;
 
-  it('rates the 2x20 at 100% the way the example says (threshold 6.5)', () => {
-    expect(start).toBeCloseTo(6.5, 1);
+  it('rates the 2x20 at 100% as a solid threshold workout', () => {
+    expect(start).toBeGreaterThan(6);
+    expect(start).toBeLessThan(7.5);
   });
 
   it('an FTP raise lowers the level by how much the last ride re-rates at the new FTP', () => {
     const { levels } = levelsWith([r1], history([day(0, 10), 275]), 275);
-    // 250 W is 91% of 275: the threshold formula moves 25 levels per unit of intensity
-    expect(levels.threshold).toBeCloseTo(start - 25 * (1 - 250 / 275), 1);
-    expect(levels.threshold).toBeCloseTo(4.2, 1);
+    // 250 W is 91% of 275: the same ride is less stress, in the same zone
+    expect(levels.threshold).toBeCloseTo(start - drop(thr, 'threshold', 250, 275), 1);
+    expect(levels.threshold!).toBeLessThan(start - 1);
   });
 
   it('an FTP drop raises it', () => {
     const { levels } = levelsWith([r1], history([day(0, 10), 230]), 230);
-    expect(levels.threshold).toBeCloseTo(start + 25 * (250 / 230 - 1), 1);
+    expect(levels.threshold).toBeCloseTo(Math.min(10, start - drop(thr, 'threshold', 250, 230)), 1);
+    expect(levels.threshold!).toBeGreaterThan(start);
   });
 
   it('shifts the level, keeping progress above the last workout', () => {
@@ -57,7 +61,7 @@ describe('FTP change resets progression levels', () => {
     const before = levelsWith([r0, r1]).levels.threshold!;
     expect(before).toBeGreaterThan(start); // second pass at or above the level: +0.2
     const after = levelsWith([r0, r1], history([day(0, 10), 275]), 275).levels.threshold!;
-    expect(after).toBeCloseTo(before - 25 * (1 - 250 / 275), 1);
+    expect(after).toBeCloseTo(before - drop(thr, 'threshold', 250, 275), 1);
   });
 
   it('several changes with no ride between add up to one change to the last FTP', () => {
@@ -72,10 +76,10 @@ describe('FTP change resets progression levels', () => {
     const { levels, history: ev } = levelsWith([r1, r2], h, 300);
     const afterFirst = ev.find((e) => e.kind === 'ftp' && e.toFtp === 275)!.after;
     const afterRide = ev.find((e) => e.id === 'r2')!.after;
-    expect(afterRide).toBeCloseTo(start + 0.2, 1); // a 6.5 workout passed above a 4.2 level
+    expect(afterRide).toBeCloseTo(start + 0.2, 1); // a workout passed well above the reset level
     expect(afterRide).toBeGreaterThan(afterFirst);
     // the second change re-rates r2 (ridden at 275), not r1
-    expect(levels.threshold).toBeCloseTo(afterRide - 25 * (1 - 275 / 300), 1);
+    expect(levels.threshold).toBeCloseTo(afterRide - drop(thr, 'threshold', 275, 300), 1);
   });
 
   it('resets every rated zone from its own last ride and leaves unrated zones alone', () => {
@@ -84,7 +88,7 @@ describe('FTP change resets progression levels', () => {
     const { levels } = levelsWith([r1, v], history([day(0, 10), 275]), 275);
     expect(levels.threshold!).toBeLessThan(base.threshold!);
     expect(levels.vo2max!).toBeLessThan(base.vo2max!);
-    expect(levels.vo2max).toBeCloseTo(base.vo2max! - 20 * 1.2 * (1 - 250 / 275), 1);
+    expect(levels.vo2max).toBeCloseTo(base.vo2max! - drop(vo2, 'vo2max', 250, 275), 1);
     expect(levels.sweetspot).toBeNull();
     expect(levels.anaerobic).toBeNull();
   });

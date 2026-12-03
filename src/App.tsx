@@ -27,7 +27,7 @@ import { reconcile } from './training/calendar';
 import { dayKey, today } from './training/load';
 import { ftpOn, withRiderHistory } from './training/ftp';
 import { Calendar } from './ui/Calendar';
-import { computeLevels, ZONE_NAMES } from './training/levels';
+import { computeLevels, RIDE_RATING_DAYS, ZONE_NAMES } from './training/levels';
 
 /** Guests have no progression levels (theirs aren't tracked). */
 const NO_LEVELS = Object.fromEntries(LEVEL_ZONES.map((z) => [z, null])) as Levels;
@@ -38,7 +38,7 @@ import { addDays } from './training/load';
 import { newPlanned } from './training/calendar';
 import { AdaptReview, PlanBuilder, PlannedCoach, TodayCard } from './ui/Coach';
 import { PlanManager } from './ui/Plans';
-import { invalidateStreams, syncMissingStreams } from './strava/streams';
+import { invalidateStreams, onStreamsChange, storedSeries, syncMissingStreams } from './strava/streams';
 import { invalidateEfforts } from './app/efforts';
 import type { Workout } from './workout/model';
 import { Fitness } from './ui/Fitness';
@@ -345,9 +345,30 @@ export function App() {
       if (hrm.onHeartRate === h) hrm.onHeartRate = undefined;
     };
   }, [hrm, session]);
+  // power of recent Strava rides (saved streams), so rides that weren't a workout can be rated
+  const [ridePower, setRidePower] = useState<Map<string, number[]>>(new Map());
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      const since = Date.now() - RIDE_RATING_DAYS * 86400000;
+      const m = new Map<string, number[]>();
+      for (const a of acts) {
+        if (a.start < since || !a.deviceWatts) continue;
+        const power = (await storedSeries(a.id))?.power;
+        if (power?.length) m.set(a.id, power);
+      }
+      if (live) setRidePower(m);
+    };
+    void load();
+    const off = onStreamsChange(() => void load());
+    return () => {
+      live = false;
+      off();
+    };
+  }, [acts]);
   const { levels, history: levelHistory } = useMemo(
-    () => computeLevels(rides, acts, calendar, workouts.map((w) => w.workout), settings.ftp, Date.now(), (t) => ftpOn(settings, dayKey(t)), settings.ftpHistory),
-    [rides, acts, calendar, workouts, settings.ftp, settings.ftpHistory],
+    () => computeLevels(rides, acts, calendar, workouts.map((w) => w.workout), settings.ftp, Date.now(), (t) => ftpOn(settings, dayKey(t)), settings.ftpHistory, ridePower),
+    [rides, acts, calendar, workouts, settings.ftp, settings.ftpHistory, ridePower],
   );
   // the coach runs in the private Worker, so it's only offered when the site is served from there
   const coachOn = syncStatus !== 'off';

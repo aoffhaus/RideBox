@@ -12,7 +12,7 @@
 //     they had at the FTP they were ridden at.
 
 import type { RideRecord } from '../app/recorder';
-import { flatten, intervalFtpFraction, intervalPowerAt, plannedStats, toWatts, type Workout } from '../workout/model';
+import { flatten, intervalFtpFraction, intervalPowerAt, plannedStats, toWatts, type Step as WorkoutStep, type Workout } from '../workout/model';
 import { settleSkip } from './actual';
 import type { FtpChange } from '../storage/types';
 import { dayKey, dayStart, stravaCopyChecker } from './load';
@@ -98,69 +98,190 @@ export function workBlocks(w: Workout, ftp: number): Block[] {
 const isTest = (w: Workout) => /\b(ramp test|ftp test|assessment|time trial test)\b/i.test(w.name);
 
 /**
- * How much a zone's level moves per unit of intensity (fraction of FTP): the
- * intensity term of each zone's formula in rateWorkout. An FTP change rescales
- * a ride's intensity, and this turns that into a level change.
+ * Zone credit is cumulative: time at a given power also counts toward every
+ * lower zone, starting from these floors (fraction of FTP). Higher zones are
+ * worth more per minute.
  */
-export const LEVEL_PER_INTENSITY: Record<LevelZone, number> = { endurance: 10, tempo: 15, sweetspot: 20, threshold: 25, vo2max: 20, anaerobic: 10 };
+const ZONE_FLOORS = [0, 0.7576, 0.8815, 0.9519, 1.0573, 1.2521];
+const ZONE_WEIGHTS = [1, 1.49, 1.83, 1.97, 6.27, 9.46];
+/** Small per-zone corrections so the same level feels alike across zones. */
+const ZONE_SCALE = [0.92, 0.95, 1, 1.3, 1.07, 1.28];
 
-/** Which zone a workout trains (by NP-weighted time in zone) and how hard it is within it. */
-export function rateWorkout(w: Workout, ftp: number): WorkoutRating {
-  const { zone, level } = rateDetail(w, ftp);
-  return { zone, level };
+/** Per-second power as a fraction of FTP (free steps count as 0). */
+function powerSeries(w: Workout, ftp: number): number[] {
+  const out: number[] = [];
+  for (const iv of flatten(w)) {
+    const n = Math.round(iv.duration);
+    for (let i = 0; i < n; i++) out.push(iv.free ? 0 : toWatts(intervalPowerAt(iv, i + 0.5), iv.unit, ftp) / ftp);
+  }
+  return out;
 }
 
-/** rateWorkout plus the average intensity (fraction of FTP) of the work it rated. */
-function rateDetail(w: Workout, ftp: number): WorkoutRating & { intensity?: number } {
+/** Each zone's share (sums to 1) of the workout's stress. */
+function zoneShares(series: number[]): number[] {
+  const t = ZONE_FLOORS.map(() => 0);
+  for (const f of series) {
+    t[0] += 1;
+    for (let z = 1; z < ZONE_FLOORS.length; z++) t[z] += 1 / (1 + Math.exp(-(f - ZONE_FLOORS[z]) / 0.005));
+  }
+  const weighted = t.map((v, z) => v * ZONE_WEIGHTS[z]);
+  const sum = weighted.reduce((a, b) => a + b, 0) || 1;
+  return weighted.map((v) => v / sum);
+}
+
+/** Longest-weighted length (min) of work runs ≥ 76% FTP, bridging gaps of 30 s or less. */
+function workRunMinutes(series: number[]): number {
+  const runs: number[] = [];
+  let cur = 0;
+  let gap = 0;
+  for (const f of series) {
+    if (f >= 0.76) {
+      cur += cur > 0 ? gap + 1 : 1;
+      gap = 0;
+    } else if (cur > 0 && gap < 30) gap++;
+    else {
+      if (cur > 0) runs.push(cur);
+      cur = 0;
+      gap = 0;
+    }
+  }
+  if (cur > 0) runs.push(cur);
+  const total = runs.reduce((a, b) => a + b, 0);
+  return total ? runs.reduce((a, b) => a + b * b, 0) / total / 60 : 0.1;
+}
+
+/**
+ * Total stress of a workout on the level scale: grows with duration^0.6 and
+ * (smoothed) intensity^4.4, plus a small bonus for longer unbroken work. A
+ * zone's level is its share of this, so every zone sits on one scale and a 5 in
+ * one zone is about as hard as a 5 in another.
+ */
+export function workoutStress(w: Workout, ftp: number): number {
+  const series = powerSeries(w, ftp);
+  const np = smoothedNp(w, ftp) / ftp;
+  if (!np || series.length < 30) return 0;
+  const minutes = series.length / 60;
+  return Math.exp(0.634 + 4.36 * Math.log(np) + 0.613 * Math.log(minutes) + 0.066 * Math.log(Math.max(0.1, workRunMinutes(series))));
+}
+
+/** The level of a workout in a given zone. */
+function zoneLevel(w: Workout, ftp: number, zone: LevelZone): number {
+  const series = powerSeries(w, ftp);
+  const i = LEVEL_ZONES.indexOf(zone);
+  return zoneShares(series)[i] * ZONE_SCALE[i] * workoutStress(w, ftp);
+}
+
+/** Which zone a workout trains (by NP-weighted time in zone) and how hard it is within it. */
+export function rateWorkout(w: Workout, ftp: number, opts: { minBlockSeconds?: Partial<Record<LevelZone, number>>; minLevel?: number } = {}): WorkoutRating {
   if (isTest(w)) return { zone: 'test', level: 1 };
   const blocks = workBlocks(w, ftp);
   const weight = new Map<LevelZone, number>();
   for (const b of blocks) {
     if (b.zone === 'recovery') continue;
+    // unplanned rides: efforts shorter than this don't count toward the zone
+    if (b.duration < (opts.minBlockSeconds?.[b.zone] ?? 0)) continue;
     // short hard efforts matter more than their minutes suggest
     const boost = b.zone === 'anaerobic' ? 4 : b.zone === 'vo2max' ? 2.5 : b.zone === 'threshold' ? 1.5 : b.zone === 'sweetspot' ? 1.3 : 1;
     weight.set(b.zone, (weight.get(b.zone) ?? 0) + b.duration * Math.pow(b.frac, 4) * boost);
   }
-  let zone: LevelZone | undefined;
-  let best = 0;
-  for (const [z, v] of weight) {
-    if (v > best) {
-      best = v;
-      zone = z;
-    }
-  }
+  // heaviest zone first; with a minimum level, a zone too slight to matter (a few sprints in a long easy ride) is passed over
+  const ranked = [...weight].sort((a, b) => b[1] - a[1]).map(([z]) => z);
+  const zone = opts.minLevel == null ? ranked[0] : ranked.find((z) => zoneLevel(w, ftp, z) >= opts.minLevel!);
   if (!zone) return { zone: 'recovery', level: 1 };
-  const inZone = blocks.filter((b) => b.zone === zone);
-  // for endurance, everything at or above endurance pace counts (tempo bits make it harder, not different)
-  const counted = zone === 'endurance' ? blocks.filter((b) => b.frac >= 0.56) : inZone;
-  const secs = counted.reduce((a, b) => a + b.duration, 0);
-  const tiz = secs / 60;
-  const longest = Math.max(...inZone.map((b) => b.duration)) / 60;
-  const avg = counted.reduce((a, b) => a + b.frac * b.duration, 0) / Math.max(1, secs);
-  const total = plannedStats(flatten(w), ftp).duration / 60;
-  const k = LEVEL_PER_INTENSITY[zone];
-  let level: number;
-  switch (zone) {
-    case 'endurance':
-      level = 1 + (total - 45) / 22 + (avg - 0.65) * k;
-      break;
-    case 'tempo':
-      level = tiz / 12 + longest / 30 + (avg - 0.82) * k;
-      break;
-    case 'sweetspot':
-      level = tiz / 9 + longest / 30 + (avg - 0.91) * k;
-      break;
-    case 'threshold':
-      level = tiz / 7 + longest / 25 + (avg - 1.0) * k;
-      break;
-    case 'vo2max':
-      level = tiz / 4 + longest / 3 + (avg - 1.15) * k;
-      break;
-    case 'anaerobic':
-      level = tiz / 1.2 + longest * 2 + (avg - 1.4) * k;
-      break;
+  return { zone, level: clamp(zoneLevel(w, ftp, zone)) };
+}
+
+/** Unplanned rides are only rated for this long after they were ridden. */
+export const RIDE_RATING_DAYS = 30;
+
+/**
+ * Rate a ride that wasn't tied to a workout (outdoors, Zwift group rides…) from
+ * its 1 Hz power. Power is averaged into one-minute steps, so coasting and
+ * noise wash out, except hard efforts (5 s average above anaerobic pace, 8 s or
+ * longer), which stay as steps of their own so sprints count. The result is
+ * rated like a workout of those steps: climbs of 3 minutes or more, VO2max
+ * efforts of 30 s or more and sprints decide the zone, but a zone must be
+ * worth at least a level 1.5 to count (a few sprints don't make a long easy
+ * ride an anaerobic one). Long easy rides are endurance; the rest are unrated.
+ */
+export function rideWorkout(power: number[], ftp: number): Workout | undefined {
+  if (!ftp || power.length < 20 * 60) return undefined;
+  const n = power.length;
+  const hard = new Array<boolean>(n).fill(false);
+  const sum5 = (i: number) => {
+    let t = 0;
+    for (let k = i - 2; k <= i + 2; k++) t += power[Math.min(n - 1, Math.max(0, k))];
+    return t / 5;
+  };
+  for (let i = 0; i < n; i++) hard[i] = sum5(i) >= 1.21 * ftp;
+  const steps: WorkoutStep[] = [];
+  let run: number[] = []; // seconds of the current easy-or-steady stretch
+  const flushRun = () => {
+    for (let i = 0; i < run.length; i += 60) {
+      const chunk = run.slice(i, i + 60);
+      if (chunk.length >= 20) steps.push({ type: 'steady', duration: chunk.length, power: chunk.reduce((a, b) => a + b, 0) / chunk.length / ftp });
+    }
+    run = [];
+  };
+  for (let i = 0; i < n; ) {
+    if (!hard[i]) {
+      run.push(power[i++]);
+      continue;
+    }
+    let j = i;
+    while (j < n && hard[j]) j++;
+    if (j - i >= 8) {
+      flushRun();
+      const eff = power.slice(i, j);
+      // sprint watts are unbounded; beyond 200% FTP they stop meaning more stress
+      steps.push({ type: 'steady', duration: eff.length, power: Math.min(2, eff.reduce((a, b) => a + b, 0) / eff.length / ftp) });
+    } else run.push(...power.slice(i, j));
+    i = j;
   }
-  return { zone, level: clamp(level), intensity: avg };
+  flushRun();
+  return { name: 'Ride', steps };
+}
+
+/** Zone and level of a ride from its power (see rideWorkout); undefined if it isn't worth rating. */
+export function rateRide(power: number[], ftp: number): WorkoutRating | undefined {
+  const w = rideWorkout(power, ftp);
+  if (!w) return undefined;
+  const n = power.length;
+  const r = rateWorkout(w, ftp, { minBlockSeconds: { tempo: 180, sweetspot: 180, threshold: 180, vo2max: 30, anaerobic: 8 }, minLevel: 1.5 });
+  if (r.zone === 'recovery' || r.zone === 'test') return undefined;
+  // an easy hour or less isn't training in that zone
+  if (r.zone === 'endurance' && n < 60 * 60) return undefined;
+  return r;
+}
+
+/** Level of a steady endurance ride of the given length, for rides with no known workout (unrounded). */
+function enduranceLevelRaw(minutes: number, avgFraction: number): number {
+  const series = Array.from({ length: Math.round(minutes * 60) }, () => avgFraction);
+  return zoneShares(series)[0] * ZONE_SCALE[0] * Math.exp(0.634 + 4.36 * Math.log(avgFraction) + 0.613 * Math.log(minutes) + 0.066 * Math.log(minutes));
+}
+export const enduranceLevelForRide = (minutes: number, avgFraction = 0.65) => clamp(enduranceLevelRaw(minutes, avgFraction));
+
+/** A workout with its %FTP targets scaled (watts targets stay as they are). */
+export function scaleWorkoutPower(w: Workout, k: number): Workout {
+  const scale = (steps: WorkoutStep[]): WorkoutStep[] =>
+    steps.map((st) => {
+      if (st.type === 'repeat') return { ...st, steps: scale(st.steps) };
+      if (st.type === 'steady' && (st.unit ?? 'ftp') === 'ftp') return { ...st, power: st.power * k };
+      if (st.type === 'ramp' && (st.unit ?? 'ftp') === 'ftp') return { ...st, from: st.from * k, to: st.to * k };
+      return st;
+    });
+  return { ...w, steps: scale(w.steps) };
+}
+
+/**
+ * The (unrounded) level a workout ridden at `riddenFtp` would have in `zone` had
+ * the rider's FTP been `ftp`: the same watts, so a higher FTP means a lower
+ * intensity and less stress. The ride keeps its zone and its share of the stress.
+ */
+export function levelAtFtp(w: Workout, riddenFtp: number, ftp: number, zone: LevelZone): number {
+  const i = LEVEL_ZONES.indexOf(zone);
+  const share = zoneShares(powerSeries(w, riddenFtp))[i];
+  return share * ZONE_SCALE[i] * workoutStress(scaleWorkoutPower(w, riddenFtp / ftp), ftp);
 }
 
 export type Outcome = 'pass' | 'struggle' | 'fail';
@@ -334,8 +455,11 @@ export function ftpChanges(history: FtpChange[] | undefined): { from: string; fr
  * its last ride had been judged at the new FTP: that ride's intensity is rescaled
  * (ridden FTP / new FTP, the watts stay the same), the ride keeps its zone, and the
  * zone's level moves by however much that ride's rating moves. So a 10% FTP raise
- * after a 2x20 at 100% (threshold 6.5) re-rates it at about 91% (4.2), and the
- * threshold level drops by 2.3. Several changes with no ride between add up.
+ * lowers a threshold level by however much less a 2x20 at 91% rates than at 100%.
+ * Several changes with no ride between add up.
+ *
+ * Strava rides from the last RIDE_RATING_DAYS days that aren't a known workout are
+ * rated from their power (`powerById`, 1 Hz by activity id) with rateRide.
  */
 export function computeLevels(
   rides: RideRecord[],
@@ -348,19 +472,22 @@ export function computeLevels(
   ftpAt: (t: number) => number = () => ftp,
   /** the settings' FTP history: each change resets the levels */
   ftpHistory?: FtpChange[],
+  /** 1 Hz power of Strava activities by id, to rate recent rides that weren't a known workout */
+  powerById: ReadonlyMap<string, number[]> = new Map(),
 ): { levels: Levels; history: LevelEvent[] } {
   const byRide = new Map(calendar.filter((p) => p.rideId).map((p) => [p.rideId!, p.workout]));
   const byName = new Map(library.map((w) => [w.name, w]));
-  /** `ftp`: the FTP it was judged at; `intensity`: its work's average fraction of that FTP */
-  type Ev = { t: number; id: string; name: string; rating: WorkoutRating; outcome: Outcome; feel?: number; ftp: number; intensity?: number };
+  /** `ftp`: the FTP it was judged at; `levelAt(f)`: the (unrounded) level this same ride, same watts and zone, would have at an FTP of `f` */
+  type Ev = { t: number; id: string; name: string; rating: WorkoutRating; outcome: Outcome; feel?: number; ftp: number; levelAt: (ftp: number) => number };
   const evs: Ev[] = [];
   for (const r of rides) {
     const w = byRide.get(r.id) ?? (r.workoutName ? byName.get(r.workoutName) : undefined);
     if (!w) continue;
     const rideFtp = r.ftp || ftp;
-    const { intensity, ...rating } = rateDetail(w, rideFtp);
+    const rating = rateWorkout(w, rideFtp);
     const { outcome } = rideOutcome(r, plannedStats(flatten(w), rideFtp).duration);
-    evs.push({ t: r.startTime, id: r.id, name: r.name, rating, outcome, feel: r.feel, ftp: rideFtp, intensity });
+    const z = rating.zone;
+    evs.push({ t: r.startTime, id: r.id, name: r.name, rating, outcome, feel: r.feel, ftp: rideFtp, levelAt: (f) => (z === 'recovery' || z === 'test' ? 1 : levelAtFtp(w, rideFtp, f, z)) });
   }
   const isCopy = stravaCopyChecker(rides);
   for (const a of acts) {
@@ -369,17 +496,29 @@ export function computeLevels(
     // a workout ridden in another app (TrainerRoad, Zwift…) and matched by name
     const w = stravaWorkout(a, calendar, library);
     if (w) {
-      const { intensity, ...rating } = rateDetail(w, actFtp);
+      const rating = rateWorkout(w, actFtp);
       const res = activityOutcome(a, w, actFtp);
-      if (res) evs.push({ t: a.start, id: a.id, name: a.name, rating, outcome: res.outcome, ftp: actFtp, intensity });
+      const z = rating.zone;
+      if (res) evs.push({ t: a.start, id: a.id, name: a.name, rating, outcome: res.outcome, ftp: actFtp, levelAt: (f) => (z === 'recovery' || z === 'test' ? 1 : levelAtFtp(w, actFtp, f, z)) });
       if (res || rating.zone === 'test' || rating.zone === 'recovery') continue;
+    }
+    // any other recent ride with power: rated from what was actually ridden
+    const power = powerById.get(a.id);
+    if (power && a.deviceWatts && now - a.start <= RIDE_RATING_DAYS * 86400000) {
+      const rating = rateRide(power, actFtp);
+      const rw = rideWorkout(power, actFtp);
+      if (rating && rw) {
+        const z = rating.zone as LevelZone; // rateRide never returns recovery or test
+        evs.push({ t: a.start, id: a.id, name: a.name, rating, outcome: 'pass', ftp: actFtp, levelAt: (f) => levelAtFtp(rw, actFtp, f, z) });
+      }
+      continue;
     }
     if (a.movingTime < 75 * 60) continue;
     const np = a.weightedWatts && a.deviceWatts ? a.weightedWatts : undefined;
     if (!np || np / actFtp >= 0.78) continue;
     const minutes = a.movingTime / 60;
-    const rating: WorkoutRating = { zone: 'endurance', level: clamp(1 + (minutes - 45) / 22) };
-    evs.push({ t: a.start, id: a.id, name: a.name, rating, outcome: 'pass', ftp: actFtp, intensity: np / actFtp });
+    const rating: WorkoutRating = { zone: 'endurance', level: enduranceLevelForRide(minutes) };
+    evs.push({ t: a.start, id: a.id, name: a.name, rating, outcome: 'pass', ftp: actFtp, levelAt: (f) => enduranceLevelRaw(minutes, np / f) });
   }
   // FTP changes take effect at the start of their day, before that day's rides
   const changes = ftpChanges(ftpHistory)
@@ -392,19 +531,19 @@ export function computeLevels(
   let trained = startLevels();
   const last: Partial<Record<LevelZone, number>> = {};
   // each zone's last ride, and the FTP its level is currently judged against
-  const lastRide: Partial<Record<LevelZone, { ftp: number; intensity: number; judgedAt: number }>> = {};
+  const lastRide: Partial<Record<LevelZone, { levelAt: (ftp: number) => number; judgedAt: number }>> = {};
   const history: LevelEvent[] = [];
   for (const { t, ride: e, change } of steps) {
     if (change) {
       for (const z of LEVEL_ZONES) {
         const lr = lastRide[z];
         if (trained[z] == null || !lr) continue;
-        // the last ride's intensity at the FTP the level was judged at, and at the new FTP
-        const was = (lr.intensity * lr.ftp) / lr.judgedAt;
-        const atNew = (lr.intensity * lr.ftp) / change.toFtp;
+        // the last ride's level at the FTP the level was judged at, and at the new FTP
+        const was = lr.levelAt(lr.judgedAt);
+        const atNew = lr.levelAt(change.toFtp);
         lr.judgedAt = change.toFtp;
         const before = decay(trained, last, t)[z];
-        trained = { ...trained, [z]: clamp(trained[z]! - (was - atNew) * LEVEL_PER_INTENSITY[z]) };
+        trained = { ...trained, [z]: clamp(trained[z]! - (was - atNew)) };
         const after = decay(trained, last, t)[z]!;
         history.push({ kind: 'ftp', date: change.from, name: `FTP ${change.fromFtp} → ${change.toFtp} W`, zone: z, fromFtp: change.fromFtp, toFtp: change.toFtp, before, after });
       }
@@ -417,8 +556,7 @@ export function computeLevels(
     const after = applyOutcome(current, e.rating, e.outcome, e.feel)[z]!;
     trained = { ...trained, [z]: after };
     last[z] = e.t;
-    if (e.intensity != null) lastRide[z] = { ftp: e.ftp, intensity: e.intensity, judgedAt: e.ftp };
-    else delete lastRide[z];
+    lastRide[z] = { levelAt: e.levelAt, judgedAt: e.ftp };
     history.push({ kind: 'ride', date: dayKey(e.t), id: e.id, name: e.name, zone: z, workoutLevel: e.rating.level, outcome: e.outcome, before, after });
   }
   return { levels: decay(trained, last, now), history };
