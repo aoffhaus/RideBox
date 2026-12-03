@@ -8,7 +8,7 @@
 //   - a zone you haven't trained in for 4+ weeks slowly decays.
 
 import type { RideRecord } from '../app/recorder';
-import { flatten, intervalFtpFraction, intervalPowerAt, plannedStats, toWatts, type Workout } from '../workout/model';
+import { flatten, intervalFtpFraction, intervalPowerAt, plannedStats, toWatts, type Step, type Workout } from '../workout/model';
 import { dayKey, stravaCopyChecker } from './load';
 import type { PlannedWorkout, StravaActivity } from './model';
 import { isRide } from './model';
@@ -166,12 +166,14 @@ function zoneLevel(w: Workout, ftp: number, zone: LevelZone): number {
 }
 
 /** Which zone a workout trains (by NP-weighted time in zone) and how hard it is within it. */
-export function rateWorkout(w: Workout, ftp: number): WorkoutRating {
+export function rateWorkout(w: Workout, ftp: number, opts: { minBlockSeconds?: number } = {}): WorkoutRating {
   if (isTest(w)) return { zone: 'test', level: 1 };
   const blocks = workBlocks(w, ftp);
   const weight = new Map<LevelZone, number>();
   for (const b of blocks) {
     if (b.zone === 'recovery') continue;
+    // unplanned rides: surges shorter than this don't decide the zone (endurance always counts)
+    if (b.zone !== 'endurance' && b.duration < (opts.minBlockSeconds ?? 0)) continue;
     // short hard efforts matter more than their minutes suggest
     const boost = b.zone === 'anaerobic' ? 4 : b.zone === 'vo2max' ? 2.5 : b.zone === 'threshold' ? 1.5 : b.zone === 'sweetspot' ? 1.3 : 1;
     weight.set(b.zone, (weight.get(b.zone) ?? 0) + b.duration * Math.pow(b.frac, 4) * boost);
@@ -186,6 +188,32 @@ export function rateWorkout(w: Workout, ftp: number): WorkoutRating {
   }
   if (!zone) return { zone: 'recovery', level: 1 };
   return { zone, level: clamp(zoneLevel(w, ftp, zone)) };
+}
+
+/** Unplanned rides are only rated for this long after they were ridden. */
+export const RIDE_RATING_DAYS = 30;
+
+/**
+ * Rate a ride that wasn't tied to a workout (outdoors, Zwift group rides…) from
+ * its 1 Hz power: it's averaged into one-minute steps, so seconds-long spikes
+ * and coasting wash out, and rated like a workout of those steps. Only efforts
+ * of 3 minutes or more decide the zone (a sprint or a roller doesn't make it an
+ * anaerobic ride); a ride with none is endurance if it's long and easy, else
+ * unrated.
+ */
+export function rateRide(power: number[], ftp: number): WorkoutRating | undefined {
+  if (!ftp || power.length < 20 * 60) return undefined;
+  const steps: Step[] = [];
+  for (let i = 0; i < power.length; i += 60) {
+    const chunk = power.slice(i, i + 60);
+    if (chunk.length < 30) break;
+    steps.push({ type: 'steady', duration: chunk.length, power: chunk.reduce((a, b) => a + b, 0) / chunk.length / ftp });
+  }
+  const r = rateWorkout({ name: 'Ride', steps }, ftp, { minBlockSeconds: 180 });
+  if (r.zone === 'recovery' || r.zone === 'test') return undefined;
+  // an easy hour or less isn't training in that zone
+  if (r.zone === 'endurance' && power.length < 60 * 60) return undefined;
+  return r;
 }
 
 /** Level of a steady endurance ride of the given length, for rides with no known workout. */
@@ -352,6 +380,8 @@ export function computeLevels(
   now = Date.now(),
   /** FTP in effect at a time, for rides that didn't save theirs (Strava); defaults to `ftp` */
   ftpAt: (t: number) => number = () => ftp,
+  /** 1 Hz power of Strava activities by id, to rate recent rides that weren't a known workout */
+  powerById: ReadonlyMap<string, number[]> = new Map(),
 ): { levels: Levels; history: LevelEvent[] } {
   const byRide = new Map(calendar.filter((p) => p.rideId).map((p) => [p.rideId!, p.workout]));
   const byName = new Map(library.map((w) => [w.name, w]));
@@ -376,6 +406,13 @@ export function computeLevels(
       const res = activityOutcome(a, w, actFtp);
       if (res) evs.push({ t: a.start, name: a.name, rating, outcome: res.outcome });
       if (res || rating.zone === 'test' || rating.zone === 'recovery') continue;
+    }
+    // any other recent ride with power: rated from what was actually ridden
+    const power = powerById.get(a.id);
+    if (power && a.deviceWatts && now - a.start <= RIDE_RATING_DAYS * 86400000) {
+      const rating = rateRide(power, actFtp);
+      if (rating) evs.push({ t: a.start, name: a.name, rating, outcome: 'pass' });
+      continue;
     }
     if (a.movingTime < 75 * 60) continue;
     const np = a.weightedWatts && a.deviceWatts ? a.weightedWatts : undefined;

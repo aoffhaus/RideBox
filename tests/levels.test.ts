@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RideRecord } from '../src/app/recorder';
-import { activityOutcome, applyOutcome, computeLevels, difficultyLabel, normalizeWorkoutName, rateWorkout, rideOutcome, smoothedNp, startLevels, stravaWorkout } from '../src/training/levels';
+import { activityOutcome, applyOutcome, computeLevels, difficultyLabel, normalizeWorkoutName, rateRide, rateWorkout, rideOutcome, smoothedNp, startLevels, stravaWorkout } from '../src/training/levels';
 import type { StravaActivity } from '../src/training/model';
 import { flatten, plannedStats } from '../src/workout/model';
 import { BUILTIN_WORKOUTS } from '../src/workout/builtin';
@@ -65,6 +65,51 @@ describe('rateWorkout across zones', () => {
     const long = lvl('# b\n10m @50%\n5x3m @120%, 3m @55%\n5m @50%');
     expect(short.zone).toBe('vo2max');
     expect(long.level).toBeGreaterThan(short.level);
+  });
+});
+
+describe('rateRide', () => {
+  // deterministic wobble so the "ride" isn't a clean ERG file
+  const wob = (i: number) => 1 + 0.12 * Math.sin(i * 1.7) + 0.08 * Math.sin(i * 0.31);
+  const ride = (parts: [minutes: number, watts: number][], spikes = 0) => {
+    const p: number[] = [];
+    for (const [m, watts] of parts) for (let i = 0; i < m * 60; i++) p.push(Math.max(0, watts * wob(p.length)));
+    for (let k = 0; k < spikes; k++) for (let i = 0; i < 10; i++) p[600 + k * 400 + i] = 800;
+    return p;
+  };
+  const FTP = 250;
+  it('rates a hilly ride by its sustained climbs, not the descents between them', () => {
+    const hills = ride([[10, 150], [10, 240], [6, 90], [10, 255], [6, 90], [10, 150]]);
+    const r = rateRide(hills, FTP)!;
+    expect(['sweetspot', 'threshold']).toContain(r.zone);
+    expect(r.level).toBeGreaterThan(1);
+  });
+  it('does not let sprints turn an easy ride into an anaerobic one', () => {
+    const r = rateRide(ride([[100, 160]], 8), FTP)!;
+    expect(r.zone).toBe('endurance');
+  });
+  it('rates a harder ride above an easier one in the same zone', () => {
+    const short = rateRide(ride([[10, 150], [2 * 12, 225], [10, 150]]), FTP)!;
+    const long = rateRide(ride([[10, 150], [4 * 12, 225], [10, 150]]), FTP)!;
+    expect(short.zone).toBe(long.zone);
+    expect(long.level).toBeGreaterThan(short.level);
+  });
+  it("ignores short or easy rides", () => {
+    expect(rateRide(ride([[15, 200]]), FTP)).toBeUndefined();
+    expect(rateRide(ride([[50, 140]]), FTP)).toBeUndefined();
+    expect(rateRide(ride([[60, 100]]), FTP)).toBeUndefined();
+  });
+  it('rates recent unplanned rides in computeLevels, and not old ones', () => {
+    const now = Date.UTC(2026, 11, 3);
+    const mk = (id: string, daysAgo: number) =>
+      ({ id, stravaId: 1, name: 'Hills', sportType: 'Ride', start: now - daysAgo * 86400000, movingTime: 3600, distance: 30000, weightedWatts: 230, deviceWatts: true }) as StravaActivity;
+    const power = ride([[10, 150], [10, 240], [6, 90], [10, 255], [6, 90], [10, 150]]);
+    const recent = mk('strava-1', 5);
+    const old = mk('strava-2', 45);
+    const withPower = new Map([[recent.id, power], [old.id, power]]);
+    const res = computeLevels([], [recent, old], [], [], FTP, now, undefined, withPower);
+    expect(res.history).toHaveLength(1);
+    expect(res.history[0].name).toBe('Hills');
   });
 });
 
