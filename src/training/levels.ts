@@ -166,26 +166,21 @@ function zoneLevel(w: Workout, ftp: number, zone: LevelZone): number {
 }
 
 /** Which zone a workout trains (by NP-weighted time in zone) and how hard it is within it. */
-export function rateWorkout(w: Workout, ftp: number, opts: { minBlockSeconds?: number } = {}): WorkoutRating {
+export function rateWorkout(w: Workout, ftp: number, opts: { minBlockSeconds?: Partial<Record<LevelZone, number>>; minLevel?: number } = {}): WorkoutRating {
   if (isTest(w)) return { zone: 'test', level: 1 };
   const blocks = workBlocks(w, ftp);
   const weight = new Map<LevelZone, number>();
   for (const b of blocks) {
     if (b.zone === 'recovery') continue;
-    // unplanned rides: surges shorter than this don't decide the zone (endurance always counts)
-    if (b.zone !== 'endurance' && b.duration < (opts.minBlockSeconds ?? 0)) continue;
+    // unplanned rides: efforts shorter than this don't count toward the zone
+    if (b.duration < (opts.minBlockSeconds?.[b.zone] ?? 0)) continue;
     // short hard efforts matter more than their minutes suggest
     const boost = b.zone === 'anaerobic' ? 4 : b.zone === 'vo2max' ? 2.5 : b.zone === 'threshold' ? 1.5 : b.zone === 'sweetspot' ? 1.3 : 1;
     weight.set(b.zone, (weight.get(b.zone) ?? 0) + b.duration * Math.pow(b.frac, 4) * boost);
   }
-  let zone: LevelZone | undefined;
-  let best = 0;
-  for (const [z, v] of weight) {
-    if (v > best) {
-      best = v;
-      zone = z;
-    }
-  }
+  // heaviest zone first; with a minimum level, a zone too slight to matter (a few sprints in a long easy ride) is passed over
+  const ranked = [...weight].sort((a, b) => b[1] - a[1]).map(([z]) => z);
+  const zone = opts.minLevel == null ? ranked[0] : ranked.find((z) => zoneLevel(w, ftp, z) >= opts.minLevel!);
   if (!zone) return { zone: 'recovery', level: 1 };
   return { zone, level: clamp(zoneLevel(w, ftp, zone)) };
 }
@@ -195,24 +190,53 @@ export const RIDE_RATING_DAYS = 30;
 
 /**
  * Rate a ride that wasn't tied to a workout (outdoors, Zwift group rides…) from
- * its 1 Hz power: it's averaged into one-minute steps, so seconds-long spikes
- * and coasting wash out, and rated like a workout of those steps. Only efforts
- * of 3 minutes or more decide the zone (a sprint or a roller doesn't make it an
- * anaerobic ride); a ride with none is endurance if it's long and easy, else
- * unrated.
+ * its 1 Hz power. Power is averaged into one-minute steps, so coasting and
+ * noise wash out, except hard efforts (5 s average above anaerobic pace, 8 s or
+ * longer), which stay as steps of their own so sprints count. The result is
+ * rated like a workout of those steps: climbs of 3 minutes or more, VO2max
+ * efforts of 30 s or more and sprints decide the zone, but a zone must be
+ * worth at least a level 1.5 to count (a few sprints don't make a long easy
+ * ride an anaerobic one). Long easy rides are endurance; the rest are unrated.
  */
 export function rateRide(power: number[], ftp: number): WorkoutRating | undefined {
   if (!ftp || power.length < 20 * 60) return undefined;
+  const n = power.length;
+  const hard = new Array<boolean>(n).fill(false);
+  const sum5 = (i: number) => {
+    let t = 0;
+    for (let k = i - 2; k <= i + 2; k++) t += power[Math.min(n - 1, Math.max(0, k))];
+    return t / 5;
+  };
+  for (let i = 0; i < n; i++) hard[i] = sum5(i) >= 1.21 * ftp;
   const steps: Step[] = [];
-  for (let i = 0; i < power.length; i += 60) {
-    const chunk = power.slice(i, i + 60);
-    if (chunk.length < 30) break;
-    steps.push({ type: 'steady', duration: chunk.length, power: chunk.reduce((a, b) => a + b, 0) / chunk.length / ftp });
+  let run: number[] = []; // seconds of the current easy-or-steady stretch
+  const flushRun = () => {
+    for (let i = 0; i < run.length; i += 60) {
+      const chunk = run.slice(i, i + 60);
+      if (chunk.length >= 20) steps.push({ type: 'steady', duration: chunk.length, power: chunk.reduce((a, b) => a + b, 0) / chunk.length / ftp });
+    }
+    run = [];
+  };
+  for (let i = 0; i < n; ) {
+    if (!hard[i]) {
+      run.push(power[i++]);
+      continue;
+    }
+    let j = i;
+    while (j < n && hard[j]) j++;
+    if (j - i >= 8) {
+      flushRun();
+      const eff = power.slice(i, j);
+      // sprint watts are unbounded; beyond 200% FTP they stop meaning more stress
+      steps.push({ type: 'steady', duration: eff.length, power: Math.min(2, eff.reduce((a, b) => a + b, 0) / eff.length / ftp) });
+    } else run.push(...power.slice(i, j));
+    i = j;
   }
-  const r = rateWorkout({ name: 'Ride', steps }, ftp, { minBlockSeconds: 180 });
+  flushRun();
+  const r = rateWorkout({ name: 'Ride', steps }, ftp, { minBlockSeconds: { tempo: 180, sweetspot: 180, threshold: 180, vo2max: 30, anaerobic: 8 }, minLevel: 1.5 });
   if (r.zone === 'recovery' || r.zone === 'test') return undefined;
   // an easy hour or less isn't training in that zone
-  if (r.zone === 'endurance' && power.length < 60 * 60) return undefined;
+  if (r.zone === 'endurance' && n < 60 * 60) return undefined;
   return r;
 }
 

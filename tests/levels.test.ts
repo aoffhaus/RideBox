@@ -71,10 +71,10 @@ describe('rateWorkout across zones', () => {
 describe('rateRide', () => {
   // deterministic wobble so the "ride" isn't a clean ERG file
   const wob = (i: number) => 1 + 0.12 * Math.sin(i * 1.7) + 0.08 * Math.sin(i * 0.31);
-  const ride = (parts: [minutes: number, watts: number][], spikes = 0) => {
+  const ride = (parts: [minutes: number, watts: number][], spikes: number | number[] = 0) => {
     const p: number[] = [];
     for (const [m, watts] of parts) for (let i = 0; i < m * 60; i++) p.push(Math.max(0, watts * wob(p.length)));
-    for (let k = 0; k < spikes; k++) for (let i = 0; i < 10; i++) p[600 + k * 400 + i] = 800;
+    for (const [, start] of (Array.isArray(spikes) ? spikes : Array.from({ length: spikes }, (_, k) => 600 + k * 400)).entries()) for (let i = 0; i < (Array.isArray(spikes) ? 20 : 10); i++) p[start + i] = Array.isArray(spikes) ? 700 : 800;
     return p;
   };
   const FTP = 250;
@@ -87,6 +87,12 @@ describe('rateRide', () => {
   it('does not let sprints turn an easy ride into an anaerobic one', () => {
     const r = rateRide(ride([[100, 160]], 8), FTP)!;
     expect(r.zone).toBe('endurance');
+  });
+  it('rates a sprint session anaerobic, and VO2max repeats VO2max', () => {
+    const sprints = ride([[10, 130], ...Array.from({ length: 10 }, () => [3, 110] as [number, number])], Array.from({ length: 10 }, (_, k) => 600 + k * 200));
+    expect(rateRide(sprints, FTP)).toMatchObject({ zone: 'anaerobic' });
+    const vo2 = ride([[15, 150], [3, 290], [3, 120], [3, 290], [3, 120], [3, 290], [3, 120], [3, 290], [10, 130]]);
+    expect(rateRide(vo2, FTP)).toMatchObject({ zone: 'vo2max' });
   });
   it('rates a harder ride above an easier one in the same zone', () => {
     const short = rateRide(ride([[10, 150], [2 * 12, 225], [10, 150]]), FTP)!;
