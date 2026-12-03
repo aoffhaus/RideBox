@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { RideRecord } from '../app/recorder';
 import type { Settings } from '../storage/db';
+import { ftpAtTime } from '../training/ftp';
 import { addDays, fitnessSeries, formLabel, loadEntries, plannedLoad, today, weeklyTotals } from '../training/load';
 import type { PlannedWorkout, StravaActivity } from '../training/model';
 import { formatDuration } from '../workout/model';
@@ -21,7 +22,7 @@ export function Fitness({ rides, acts, calendar, settings, onSettingsChange, chi
   const days = rangeDays(range);
   const t = today();
 
-  const entries = useMemo(() => loadEntries(rides, acts, settings.ftp, settings.maxHr), [rides, acts, settings.ftp, settings.maxHr]);
+  const entries = useMemo(() => loadEntries(rides, acts, ftpAtTime(settings), settings.maxHr), [rides, acts, settings.ftp, settings.ftpHistory, settings.maxHr]);
   const planned = useMemo(() => plannedLoad(calendar, settings.ftp), [calendar, settings.ftp]);
   const series = useMemo(() => {
     // warm the model up on a year of history before the visible window

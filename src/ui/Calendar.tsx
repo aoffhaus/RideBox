@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { RideRecord } from '../app/recorder';
 import type { Settings, StoredWorkout } from '../storage/db';
 import { copyTo, monthWeeks, moveTo, newPlanned, scaleWorkout } from '../training/calendar';
+import { ftpAtTime } from '../training/ftp';
 import { addDays, dayKey, dayStart, loadEntries, periodTotals, today, type LoadEntry } from '../training/load';
 import type { DayKey, PlannedWorkout, StravaActivity, TrainingPlan } from '../training/model';
 import { flatten, formatDuration, intervalFtpFraction, plannedStats, zoneFor, type Workout } from '../workout/model';
@@ -65,7 +66,8 @@ export function Calendar(props: CalendarProps) {
     return m;
   }, [calendar]);
   const linked = useMemo(() => new Set(calendar.flatMap((p) => [p.rideId, p.stravaId]).filter(Boolean) as string[]), [calendar]);
-  const entries = useMemo(() => loadEntries(rides, acts, settings.ftp, settings.maxHr), [rides, acts, settings.ftp, settings.maxHr]);
+  const ftpAt = useMemo(() => ftpAtTime(settings), [settings.ftp, settings.ftpHistory]);
+  const entries = useMemo(() => loadEntries(rides, acts, ftpAt, settings.maxHr), [rides, acts, ftpAt, settings.maxHr]);
   const actsByDay = useMemo(() => {
     const m = new Map<DayKey, LoadEntry[]>();
     for (const e of entries) m.set(e.date, [...(m.get(e.date) ?? []), e]);
@@ -212,6 +214,7 @@ export function Calendar(props: CalendarProps) {
                               act={act}
                               intervals={intervalsById.get(p.id)}
                               ftp={settings.ftp}
+                              ftpAt={ftpAt}
                               tss={tssById.get(ride?.id ?? act?.id ?? '')}
                               plannedTss={s.tss}
                             />
@@ -247,6 +250,7 @@ export function Calendar(props: CalendarProps) {
                           ride={e.kind === 'ridebox' ? ridesById.get(e.id) : undefined}
                           act={e.kind === 'strava' ? actsById.get(e.id) : undefined}
                           ftp={settings.ftp}
+                          ftpAt={ftpAt}
                           tss={e.tss}
                         />
                       </div>

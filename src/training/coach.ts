@@ -8,7 +8,7 @@ import { parseText } from '../workout/parsers';
 import { flatten, plannedStats, type Workout } from '../workout/model';
 import { newPlanned } from './calendar';
 import type { AdaptChange, AdaptOutput, CoachContext, CoachEvent, CoachRequest, PlanInput, PlanOutput, TodayOutput, WorkoutChoice } from './coachSchema';
-import { ftpOn } from './ftp';
+import { ftpAtTime, ftpOn } from './ftp';
 import { addDays, dayKey, estimateFtp, fitnessSeries, loadEntries, plannedLoad, weeklyTotals } from './load';
 import { activityOutcome, computeLevels, rateWorkout, rideOutcome, stravaWorkout, type Levels } from './levels';
 import type { DayKey, PlannedWorkout, StravaActivity, TrainingPlan } from './model';
@@ -30,7 +30,7 @@ const r1 = (n: number) => Math.round(n * 10) / 10;
 export function buildContext(s: CoachState, upcomingDays = 21): CoachContext {
   const { settings, today } = s;
   const levels = s.levels ?? computeLevels(s.rides, s.acts, s.calendar, s.library, settings.ftp, Date.now(), (t) => ftpOn(settings, dayKey(t)), settings.ftpHistory).levels;
-  const entries = loadEntries(s.rides, s.acts, settings.ftp, settings.maxHr);
+  const entries = loadEntries(s.rides, s.acts, ftpAtTime(settings), settings.maxHr);
   const series = fitnessSeries(entries, plannedLoad(s.calendar, settings.ftp), addDays(today, -400), today, today);
   const now = series[series.length - 1];
   const weekAgo = series[series.length - 8] ?? series[0];
