@@ -1347,15 +1347,13 @@ export class WorldView {
     this.sun.target.position.set(ahead.x, ahead.y, ahead.z);
     this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDir, 170);
 
-    // --- arches: placed from the smoothed rider distance and the workout clock run
-    // forward to this frame (it only ticks at 10 Hz), so they hold still in the world
-    // instead of creeping forward with you and snapping back every tick.
+    // --- arches: the session projects each gate's route distance by riding the terrain
+    // ahead at the planned power, so a gate holds still in the world as you ride up to it;
+    // the followers just ease out the small corrections as the projection is refreshed.
     const st = s.workout;
-    const vArch = this.session.arch.projectedSpeed;
     const age = s.started && !s.paused ? Math.min(0.2, Math.max(0, (now - this.session.tickAt) / 1000)) : 0;
-    const archAt = (remaining: number) => d + vArch * Math.max(0, remaining - age);
-    const archD = this.archFollow.update(dt, st && s.archDistance != null && st.interval ? archAt(st.remaining) : undefined);
-    const nextD = this.nextArchFollow.update(dt, st && s.nextArchDistance != null && st.next ? archAt(st.remaining + st.next.duration) : undefined);
+    const archD = this.archFollow.update(dt, st && st.interval ? s.archDistance : undefined);
+    const nextD = this.nextArchFollow.update(dt, st && st.next ? s.nextArchDistance : undefined);
     let charge = 0;
     if (st && archD != null && st.interval) {
       const next = st.next;
