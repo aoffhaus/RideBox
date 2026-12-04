@@ -153,7 +153,12 @@ export class RideSession {
     this.route = generateRoute(opts.routePreset, opts.routeSeed ?? 1);
     this.worlds.push(this.route.preset.name);
 
-    opts.trainer.onData = (d) => {
+    this.attachTrainer(opts.trainer);
+    if (opts.hrm) opts.hrm.onHeartRate = (b) => (this.hr = b);
+  }
+
+  private attachTrainer(t: Trainer) {
+    t.onData = (d) => {
       this.power = d.power;
       this.cadence = d.cadence;
       const now = performance.now();
@@ -161,11 +166,40 @@ export class RideSession {
       while (this.powerHist.length && now - this.powerHist[0].t > 3000) this.powerHist.shift();
       if (!this.started && d.power > 20) this.started = true;
     };
-    if (opts.hrm) opts.hrm.onHeartRate = (b) => (this.hr = b);
   }
 
   get trainer() {
     return this.opts.trainer;
+  }
+
+  /** Paused because the trainer dropped (resumes by itself once it's back). */
+  pausedByDropout = false;
+
+  /** The trainer connection dropped: freeze the clock so intervals aren't lost. */
+  trainerLost() {
+    this.power = 0;
+    this.cadence = 0;
+    this.powerHist = [];
+    if (this.started && !this.paused) {
+      this.togglePause();
+      this.pausedByDropout = true;
+    }
+  }
+
+  /** The trainer is back: resend the current target and carry on if we paused for it. */
+  trainerRestored() {
+    this.lastControlAt = -1;
+    if (this.pausedByDropout && this.paused) this.togglePause();
+    this.pausedByDropout = false;
+  }
+
+  /** Swap in a newly paired trainer mid-ride. */
+  replaceTrainer(t: Trainer) {
+    if (t === this.opts.trainer) return;
+    this.opts.trainer.onData = undefined;
+    this.opts.trainer = t;
+    this.attachTrainer(t);
+    this.trainerRestored();
   }
 
   /** performance.now() of the last ride-clock tick (the 3D view extrapolates between ticks) */
@@ -332,6 +366,7 @@ export class RideSession {
 
   // ---- controls ----
   togglePause() {
+    this.pausedByDropout = false;
     this.paused = !this.paused;
     this.engine?.setPaused(this.paused);
   }

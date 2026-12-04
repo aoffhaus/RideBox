@@ -23,6 +23,22 @@ const HR_MEASUREMENT = 0x2a37;
 
 export const bluetoothAvailable = () => typeof navigator !== 'undefined' && !!navigator.bluetooth;
 
+type ValueHandler = (v: DataView) => void;
+const handlers = new WeakMap<BluetoothRemoteGATTCharacteristic, EventListener>();
+
+/**
+ * Subscribes to a characteristic's notifications, replacing any handler added
+ * by an earlier connection (Chrome can hand back the same object after a
+ * reconnect, and a second listener would double every reading).
+ */
+function listen(ch: BluetoothRemoteGATTCharacteristic, fn: ValueHandler) {
+  const prev = handlers.get(ch);
+  if (prev) ch.removeEventListener('characteristicvaluechanged', prev);
+  const h: EventListener = (e) => fn((e.target as BluetoothRemoteGATTCharacteristic).value!);
+  handlers.set(ch, h);
+  ch.addEventListener('characteristicvaluechanged', h);
+}
+
 /** Serialises GATT writes (Chrome rejects concurrent operations). */
 class WriteQueue {
   private chain: Promise<unknown> = Promise.resolve();
@@ -33,34 +49,121 @@ class WriteQueue {
   }
 }
 
-/** Keeps a device connected: re-runs `setup` after unexpected disconnects. */
-async function keepConnected(
-  device: BluetoothDevice,
-  setup: (server: BluetoothRemoteGATTServer) => Promise<void>,
-  onState: (s: ConnState) => void,
-  isClosed: () => boolean,
-) {
-  const connect = async () => {
-    const server = await device.gatt!.connect();
-    await setup(server);
-    onState('connected');
-  };
-  device.addEventListener('gattserverdisconnected', async () => {
-    if (isClosed()) return onState('disconnected');
-    onState('reconnecting');
-    for (let attempt = 1; attempt <= 20 && !isClosed(); attempt++) {
+const CONNECT_TIMEOUT_MS = 15000;
+
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(id);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(id);
+        reject(e);
+      },
+    );
+  });
+}
+
+/**
+ * Keeps a device connected: re-runs `setup` after unexpected disconnects,
+ * notices silent drops (Chrome doesn't always fire `gattserverdisconnected`)
+ * and lets the rider force a reconnect without the device picker.
+ */
+export class GattLink {
+  state: ConnState = 'disconnected';
+  /** bumps to cancel an in-flight retry loop */
+  private gen = 0;
+  private ignoreNextDrop = false;
+  private health?: ReturnType<typeof setInterval>;
+
+  constructor(
+    private device: BluetoothDevice,
+    private setup: (server: BluetoothRemoteGATTServer) => Promise<void>,
+    private onState: (s: ConnState) => void,
+    private isClosed: () => boolean,
+  ) {
+    device.addEventListener('gattserverdisconnected', () => this.dropped());
+  }
+
+  private set(s: ConnState) {
+    if (this.state === s) return;
+    this.state = s;
+    this.onState(s);
+  }
+
+  private async connectOnce() {
+    const server = await withTimeout(this.device.gatt!.connect(), CONNECT_TIMEOUT_MS, 'Connecting');
+    await withTimeout(this.setup(server), CONNECT_TIMEOUT_MS, 'Setting up the connection');
+    if (this.isClosed()) return;
+    this.set('connected');
+  }
+
+  async open() {
+    this.set('connecting');
+    try {
+      await this.connectOnce();
+    } catch (e) {
+      this.set('disconnected');
+      throw e;
+    }
+    // every 2 s: does Chrome still think we're connected?
+    this.health = setInterval(() => {
+      if (this.isClosed()) return clearInterval(this.health);
+      if (this.state === 'connected' && !this.device.gatt?.connected) this.dropped();
+    }, 2000);
+  }
+
+  private dropped() {
+    if (this.ignoreNextDrop) {
+      this.ignoreNextDrop = false;
+      return;
+    }
+    if (this.isClosed()) return this.set('disconnected');
+    if (this.state === 'reconnecting') return; // already on it
+    void this.retry();
+  }
+
+  private async retry() {
+    const g = ++this.gen;
+    this.set('reconnecting');
+    for (let attempt = 1; attempt <= 20; attempt++) {
+      await new Promise((r) => setTimeout(r, Math.min(5000, 500 * attempt)));
+      if (g !== this.gen || this.isClosed()) return;
       try {
-        await new Promise((r) => setTimeout(r, Math.min(5000, 500 * attempt)));
-        await connect();
+        await this.connectOnce();
         return;
       } catch {
         /* retry */
       }
     }
-    onState('disconnected');
-  });
-  onState('connecting');
-  await connect();
+    if (g === this.gen) this.set('disconnected');
+  }
+
+  /** Drop whatever connection there is and connect again now. */
+  async reconnect() {
+    if (this.isClosed()) throw new Error('This device was disconnected. Pair it again.');
+    const g = ++this.gen; // cancels a running retry loop
+    this.set('reconnecting');
+    if (this.device.gatt?.connected) {
+      this.ignoreNextDrop = true;
+      this.device.gatt.disconnect();
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    try {
+      await this.connectOnce();
+    } catch (e) {
+      if (g === this.gen) this.set('disconnected');
+      throw e;
+    }
+  }
+
+  close() {
+    this.gen++;
+    clearInterval(this.health);
+  }
 }
 
 class BleTrainer implements Trainer {
@@ -75,8 +178,9 @@ class BleTrainer implements Trainer {
   private wahooSimReady = false;
   private crank: CrankState | null = null;
   private last: TrainerSample = { power: 0, cadence: 0 };
-  private lastDataAt = 0;
+  lastDataAt = 0;
   private watchdog?: number;
+  private link!: GattLink;
 
   constructor(private device: BluetoothDevice, private riderKg: () => number) {}
 
@@ -84,8 +188,13 @@ class BleTrainer implements Trainer {
     return this.device.name ?? 'Trainer';
   }
 
+  get state(): ConnState {
+    return this.link?.state ?? 'disconnected';
+  }
+
   async start() {
-    await keepConnected(this.device, (s) => this.setup(s), (s) => this.onState?.(s), () => this.closed);
+    this.link = new GattLink(this.device, (s) => this.setup(s), (s) => this.onState?.(s), () => this.closed);
+    await this.link.open();
     // If the trainer stops sending (e.g. you stop pedalling), report zeros.
     this.watchdog = window.setInterval(() => {
       if (performance.now() - this.lastDataAt > 3000 && this.last.power !== 0) {
@@ -111,8 +220,8 @@ class BleTrainer implements Trainer {
     const ftms = has(FTMS);
     if (ftms) {
       const data = await ftms.getCharacteristic(INDOOR_BIKE_DATA);
-      data.addEventListener('characteristicvaluechanged', (e) => {
-        const d = parseIndoorBikeData((e.target as BluetoothRemoteGATTCharacteristic).value!);
+      listen(data, (v) => {
+        const d = parseIndoorBikeData(v);
         this.emit({
           ...(d.power !== undefined ? { power: d.power } : {}),
           ...(d.cadence !== undefined ? { cadence: d.cadence } : {}),
@@ -122,8 +231,7 @@ class BleTrainer implements Trainer {
       await data.startNotifications();
       try {
         const cp = await ftms.getCharacteristic(FTMS_CONTROL_POINT);
-        cp.addEventListener('characteristicvaluechanged', (e) => {
-          const v = (e.target as BluetoothRemoteGATTCharacteristic).value!;
+        listen(cp, (v) => {
           if (v.getUint8(0) === FTMS_OP.RESPONSE && v.getUint8(2) !== 0x01) {
             console.warn('FTMS command 0x' + v.getUint8(1).toString(16) + ' failed, result', v.getUint8(2));
           }
@@ -145,8 +253,9 @@ class BleTrainer implements Trainer {
     const power = has(CYCLING_POWER);
     if (power) {
       const m = await power.getCharacteristic(CP_MEASUREMENT);
-      m.addEventListener('characteristicvaluechanged', (e) => {
-        const r = parseCyclingPower((e.target as BluetoothRemoteGATTCharacteristic).value!, this.crank, performance.now());
+      this.crank = null;
+      listen(m, (v) => {
+        const r = parseCyclingPower(v, this.crank, performance.now());
         this.crank = r.crank;
         this.emit({ power: r.power, ...(r.cadence !== undefined ? { cadence: r.cadence } : {}) });
       });
@@ -207,9 +316,14 @@ class BleTrainer implements Trainer {
     }
   }
 
+  reconnect() {
+    return this.link.reconnect();
+  }
+
   disconnect() {
     this.closed = true;
     window.clearInterval(this.watchdog);
+    this.link?.close();
     this.device.gatt?.disconnect();
   }
 }
@@ -218,12 +332,20 @@ class BleHrm implements HeartRateMonitor {
   onHeartRate?: (bpm: number) => void;
   onState?: (s: ConnState) => void;
   private closed = false;
+  lastDataAt = 0;
+  private link!: GattLink;
   constructor(private device: BluetoothDevice) {}
   get name() {
     return this.device.name ?? 'Heart rate';
   }
+  get state(): ConnState {
+    return this.link?.state ?? 'disconnected';
+  }
+  reconnect() {
+    return this.link.reconnect();
+  }
   async start() {
-    await keepConnected(
+    this.link = new GattLink(
       this.device,
       async (server) => {
         const svc = await server.getPrimaryService(HEART_RATE).catch(() => {
@@ -232,17 +354,20 @@ class BleHrm implements HeartRateMonitor {
           );
         });
         const ch = await svc.getCharacteristic(HR_MEASUREMENT);
-        ch.addEventListener('characteristicvaluechanged', (e) =>
-          this.onHeartRate?.(parseHeartRate((e.target as BluetoothRemoteGATTCharacteristic).value!)),
-        );
+        listen(ch, (v) => {
+          this.lastDataAt = performance.now();
+          this.onHeartRate?.(parseHeartRate(v));
+        });
         await ch.startNotifications();
       },
       (s) => this.onState?.(s),
       () => this.closed,
     );
+    await this.link.open();
   }
   disconnect() {
     this.closed = true;
+    this.link?.close();
     this.device.gatt?.disconnect();
   }
 }
@@ -270,6 +395,8 @@ export async function pairTrainer(
   riderKg: () => number,
   onState?: (s: ConnState) => void,
   showAll = false,
+  /** runs once a device is chosen (not if the picker is cancelled): close the old one here */
+  beforeConnect?: () => void,
 ): Promise<Trainer> {
   await assertBluetoothOn();
   const optionalServices = [FTMS, CYCLING_POWER, WAHOO.SERVICE];
@@ -281,6 +408,7 @@ export async function pairTrainer(
           optionalServices,
         },
   );
+  beforeConnect?.();
   const t = new BleTrainer(device, riderKg);
   t.onState = onState;
   await t.start();
@@ -318,7 +446,11 @@ const GARMIN_WATCH_PREFIXES = [
   'FR',
 ];
 
-export async function pairHeartRate(onState?: (s: ConnState) => void, showAll = false): Promise<HeartRateMonitor> {
+export async function pairHeartRate(
+  onState?: (s: ConnState) => void,
+  showAll = false,
+  beforeConnect?: () => void,
+): Promise<HeartRateMonitor> {
   await assertBluetoothOn();
   const device = await navigator.bluetooth.requestDevice(
     showAll
@@ -328,6 +460,7 @@ export async function pairHeartRate(onState?: (s: ConnState) => void, showAll = 
           optionalServices: [HEART_RATE],
         },
   );
+  beforeConnect?.();
   const h = new BleHrm(device);
   h.onState = onState;
   await h.start();

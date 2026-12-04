@@ -75,8 +75,13 @@ export function stravaCopyChecker(rides: RideRecord[]) {
  * Every completed activity as a load entry. Strava copies of RideBox rides (the
  * ones RideBox uploaded, or anything starting within 2 minutes of one) are dropped
  * so the same ride never counts twice.
+ *
+ * `ftp` is the FTP to score Strava activities at: pass a function of the activity's
+ * start time (e.g. the FTP in effect that day, from the FTP history) so changing
+ * FTP doesn't rewrite the TSS of past rides. RideBox rides keep the TSS they saved.
  */
-export function loadEntries(rides: RideRecord[], acts: StravaActivity[], ftp: number, maxHr: number): LoadEntry[] {
+export function loadEntries(rides: RideRecord[], acts: StravaActivity[], ftp: number | ((t: number) => number), maxHr: number): LoadEntry[] {
+  const ftpAt = typeof ftp === 'function' ? ftp : () => ftp;
   const out: LoadEntry[] = [];
   const isCopy = stravaCopyChecker(rides);
   for (const r of rides) {
@@ -84,7 +89,7 @@ export function loadEntries(rides: RideRecord[], acts: StravaActivity[], ftp: nu
   }
   for (const a of acts) {
     if (isCopy(a)) continue;
-    const { tss, source } = stravaTss(a, ftp, maxHr);
+    const { tss, source } = stravaTss(a, ftpAt(a.start), maxHr);
     out.push({ date: dayKey(a.start), tss, seconds: a.movingTime, kind: 'strava', id: a.id, name: a.name, source });
   }
   return out.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));

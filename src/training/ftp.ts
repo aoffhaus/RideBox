@@ -101,6 +101,17 @@ export function removeWeight(s: Settings, from: DayKey): Settings {
  */
 export const ftpOn = (s: Pick<Settings, 'ftp' | 'ftpHistory'>, day: DayKey) => valueOn(ftpEntries(s), s.ftp, day);
 
+/** FTP in effect at a timestamp (ms), for scoring past activities at the FTP of their day. */
+export const ftpAtTime = (s: Pick<Settings, 'ftp' | 'ftpHistory'>) => {
+  const h = ftpEntries(s);
+  return (t: number) => valueOn(h, s.ftp, localDay(t));
+};
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const localDay = (t: number): DayKey => {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
+
 /** The rider's weight (kg) on a day, by the same rules as ftpOn. */
 export const weightOn = (s: Pick<Settings, 'riderKg' | 'weightHistory'>, day: DayKey) => valueOn(weightEntries(s), s.riderKg, day);
 
