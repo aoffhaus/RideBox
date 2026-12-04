@@ -9,6 +9,9 @@ function fakeTrainer() {
     kind: 'simulated',
     name: 'fake',
     canControl: true,
+    state: 'connected',
+    lastDataAt: 0,
+    async reconnect() {},
     onData: undefined as ((s: TrainerSample) => void) | undefined,
     async setTargetPower() {},
     async setGrade() {},
@@ -48,5 +51,60 @@ describe('mini map projections', () => {
     expect(checked).toBeGreaterThan(1000);
     expect(s.snapshot().workout?.finished).toBe(true);
     expect(s.snapshot().upcoming).toEqual([]);
+  });
+});
+
+describe('trainer dropouts', () => {
+  const ride = () => {
+    const trainer = fakeTrainer();
+    const s = new RideSession({ trainer, settings: DEFAULT_SETTINGS, workout: parseText('5m @60%'), routePreset: 'rolling' });
+    for (let i = 0; i < 50; i++) {
+      trainer.push(200);
+      s.tick(0.1);
+    }
+    return { s, trainer };
+  };
+
+  it('pauses the workout when the trainer drops and resumes once it is back', () => {
+    const { s } = ride();
+    const before = s.snapshot().elapsed;
+    s.trainerLost();
+    expect(s.paused).toBe(true);
+    expect(s.pausedByDropout).toBe(true);
+    expect(s.snapshot().power).toBe(0);
+    for (let i = 0; i < 30; i++) s.tick(0.1);
+    expect(s.snapshot().elapsed).toBeCloseTo(before, 6);
+    s.trainerRestored();
+    expect(s.paused).toBe(false);
+    expect(s.pausedByDropout).toBe(false);
+  });
+
+  it("doesn't resume a ride the rider paused themselves", () => {
+    const { s } = ride();
+    s.togglePause();
+    s.trainerLost();
+    expect(s.pausedByDropout).toBe(false);
+    s.trainerRestored();
+    expect(s.paused).toBe(true);
+  });
+
+  it('a manual resume during the dropout clears the auto-resume', () => {
+    const { s } = ride();
+    s.trainerLost();
+    s.togglePause(); // rider resumes anyway
+    s.togglePause(); // ...and pauses again
+    s.trainerRestored();
+    expect(s.paused).toBe(true);
+  });
+
+  it('a newly paired trainer takes over the ride', () => {
+    const { s, trainer } = ride();
+    s.trainerLost();
+    const fresh = fakeTrainer();
+    s.replaceTrainer(fresh);
+    expect(trainer.onData).toBeUndefined();
+    expect(s.paused).toBe(false);
+    fresh.push(250);
+    expect(s.snapshot().power).toBe(250);
   });
 });

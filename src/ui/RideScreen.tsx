@@ -12,6 +12,9 @@ import { RideSettings, type RideSettingsPatch } from './RideSettings';
 import { RideHud } from './RideHud';
 import { IntervalList, RepeatSummary } from './IntervalList';
 import { PhotoPlanner } from '../app/photos';
+import type { ConnState } from '../ble/types';
+import { beepDropout, notifyDropout } from './connectionAlert';
+import { STATE_LABEL } from './DeviceSettings';
 
 interface Props {
   session: RideSession;
@@ -19,6 +22,64 @@ interface Props {
   onEnd: () => void;
   /** Persist settings changed from the in-ride settings popover. */
   onSettingsChange?: (s: Settings) => void;
+  trainerState?: ConnState;
+  /** null when no heart-rate monitor is paired */
+  hrmState?: ConnState | null;
+  /** Reconnect the same trainer (no device picker). */
+  onReconnectTrainer?: () => Promise<void>;
+  /** Open the device picker and swap in a trainer (must run from a click). */
+  onPairTrainer?: () => Promise<void>;
+  onReconnectHrm?: () => Promise<void>;
+}
+
+/** Closing Chrome's picker without choosing: not worth an error message. */
+const isCancel = (e: unknown) => (e as Error).name === 'NotFoundError' && /cancel/i.test((e as Error).message);
+
+/**
+ * Trainer connection in a ride: notices drops (pauses, beeps, notifies) and
+ * offers reconnect / pair again. Also reachable while connected, for when ERG
+ * stops responding.
+ */
+function useTrainerLink(session: RideSession, state: ConnState, reconnect?: () => Promise<void>, pair?: () => Promise<void>) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<'' | 'reconnect' | 'pair'>('');
+  const [err, setErr] = useState('');
+  const prev = useRef(state);
+  useEffect(() => {
+    const was = prev.current;
+    prev.current = state;
+    if (was === 'connected' && state !== 'connected') {
+      session.trainerLost();
+      setErr('');
+      setOpen(true);
+      beepDropout();
+      notifyDropout('Trainer disconnected', session.paused ? 'Your workout is paused. Open RideBox to reconnect.' : 'Open RideBox to reconnect.');
+    } else if (state === 'connected' && was !== 'connected') {
+      session.trainerRestored();
+      setErr('');
+      setOpen(false);
+    } else if (state === 'disconnected' && was === 'reconnecting') {
+      // automatic retries gave up
+      setOpen(true);
+      beepDropout();
+      notifyDropout('Trainer still disconnected', 'RideBox couldn’t reconnect on its own. Open it to reconnect or pair again.');
+    }
+  }, [state, session]);
+
+  const run = async (kind: 'reconnect' | 'pair') => {
+    const fn = kind === 'reconnect' ? reconnect : pair;
+    if (!fn) return;
+    setBusy(kind);
+    setErr('');
+    try {
+      await fn();
+    } catch (e) {
+      if (!isCancel(e)) setErr(`Couldn't ${kind === 'reconnect' ? 'reconnect' : 'pair'}: ${(e as Error).message}`);
+    } finally {
+      setBusy('');
+    }
+  };
+  return { open, setOpen, busy, err, run };
 }
 
 /** Gem world (Crystal Canyon) and the rainy city (Neon Rain) always run at low graphics; every other world at high. */
@@ -27,7 +88,17 @@ export function graphicsForTheme(theme: string | undefined): 'high' | 'low' {
   return theme && LOW_GRAPHICS_THEMES.includes(theme) ? 'low' : 'high';
 }
 
-export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props) {
+export function RideScreen({
+  session,
+  settings,
+  onEnd,
+  onSettingsChange,
+  trainerState = 'connected',
+  hrmState = null,
+  onReconnectTrainer,
+  onPairTrainer,
+  onReconnectHrm,
+}: Props) {
   const viewRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<WorldView | null>(null);
   const [snap, setSnap] = useState<Snapshot>(() => session.snapshot());
@@ -46,6 +117,10 @@ export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props
   // refs so the key handler (bound once) sees current modal state
   const modalRef = useRef({ help: false, end: false, settings: false });
   modalRef.current = { help: showHelp, end: confirmEnd, settings: showSettings };
+  const link = useTrainerLink(session, trainerState, onReconnectTrainer, onPairTrainer);
+  const trainerOk = trainerState === 'connected';
+  const linkRef = useRef(link);
+  linkRef.current = link;
   const engine = session.engine;
   const graphics = graphicsForTheme(session.route.preset.theme);
   const ftp = settings.ftp;
@@ -151,6 +226,14 @@ export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props
         case '[':
           if (sim) sim.manualPower = Math.max(0, sim.manualPower - 10);
           break;
+        case 'x':
+        case 'X':
+          sim?.simulateDrop();
+          break;
+        case 'r':
+        case 'R':
+          void linkRef.current.run('reconnect');
+          break;
         case '1':
         case '2':
         case '3':
@@ -188,7 +271,17 @@ export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props
         <div className="row-badges">
           <span className={`badge ${snap.mode === 'erg' ? 'badge-erg' : 'badge-sim'}`}>{snap.mode === 'erg' ? 'ERG' : 'SIM'}</span>
           {engine && <span className="badge">Intensity {st?.intensity ?? 100}%</span>}
-          {snap.paused && <span className="badge badge-warn">Paused</span>}
+          {snap.paused && <span className="badge badge-warn">{session.pausedByDropout ? 'Paused: trainer disconnected' : 'Paused'}</span>}
+          {!trainerOk && (
+            <button className="badge badge-bad" onClick={() => link.setOpen(true)} title="Trainer connection">
+              Trainer {STATE_LABEL[trainerState].toLowerCase()}
+            </button>
+          )}
+          {hrmState && hrmState !== 'connected' && (
+            <button className="badge badge-warn" onClick={() => void onReconnectHrm?.().catch(() => undefined)} title="Click to reconnect the heart-rate monitor">
+              HR {hrmState === 'reconnecting' ? 'reconnecting…' : 'lost · reconnect'}
+            </button>
+          )}
           {!snap.started && <span className="badge badge-warn">Start pedaling to begin</span>}
         </div>
         <IntervalList session={session} snap={snap} ftp={ftp} />
@@ -228,6 +321,13 @@ export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props
               🌀 Change world
             </button>
           )}
+          <button
+            className="span2 trainer-btn"
+            onClick={() => link.setOpen((o) => !o)}
+            title={`Trainer: ${STATE_LABEL[trainerState]}. Click to check or reconnect (R reconnects).`}
+          >
+            <span className={`dot dot-${trainerState}`} /> 🔌 Trainer: {STATE_LABEL[trainerState]}
+          </button>
           <button onClick={() => setShowSettings((v) => !v)} title="Ride settings" aria-label="Ride settings" aria-expanded={showSettings}>⚙ Settings</button>
           <button onClick={() => setShowHelp((h) => !h)} title="Keyboard shortcuts">? Keys</button>
           <button className="danger span2" onClick={() => setConfirmEnd(true)} title="Esc key">End ride</button>
@@ -255,6 +355,41 @@ export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props
 
       {showSettings && <RideSettings settings={{ ...settings, graphics }} graphicsFixed onChange={applyRideSettings} onClose={closeSettings} getStats={getStats} />}
 
+      {link.open && (
+        <div className={`conn-alert ${trainerOk ? '' : 'bad'}`} role="alertdialog" aria-label="Trainer connection">
+          <div className="conn-alert-title">
+            <span className={`dot dot-${trainerState}`} />{' '}
+            {trainerOk
+              ? `${session.trainer.name} is connected`
+              : trainerState === 'reconnecting'
+                ? 'Trainer connection lost: reconnecting…'
+                : 'Trainer disconnected'}
+          </div>
+          <p className="small">
+            {trainerOk
+              ? 'If ERG stops responding or the power looks stuck, reconnect. Your ride keeps recording.'
+              : session.pausedByDropout
+                ? 'Your workout is paused so you don’t lose any intervals. It carries on by itself once the trainer is back.'
+                : 'RideBox can’t read power or set resistance until the trainer is back.'}
+            {!trainerOk && trainerState === 'disconnected' && ' Pedal to wake the trainer, then reconnect. If that fails, pair it again.'}
+          </p>
+          {link.err && <p className="small conn-err">{link.err}</p>}
+          <div className="row">
+            <button className="primary" onClick={() => void link.run('reconnect')} disabled={!!link.busy || !onReconnectTrainer}>
+              {link.busy === 'reconnect' ? 'Reconnecting…' : trainerOk ? 'Reconnect' : 'Reconnect now'}
+            </button>
+            {onPairTrainer && (
+              <button onClick={() => void link.run('pair')} disabled={!!link.busy}>
+                {link.busy === 'pair' ? 'Pairing…' : 'Pair again…'}
+              </button>
+            )}
+            <button className="ghost" onClick={() => link.setOpen(false)}>
+              {trainerOk ? 'Close' : 'Hide'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {showHelp && (
         <div className="modal-bg" onClick={() => setShowHelp(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -270,7 +405,9 @@ export function RideScreen({ session, settings, onEnd, onSettingsChange }: Props
                 <tr><td>L</td><td>Extend current interval by 1 min</td></tr>
                 <tr><td>E</td><td>Toggle ERG (off = SIM/slope mode, you control power)</td></tr>
                 <tr><td>K</td><td>Manual lap (free ride)</td></tr>
+                <tr><td>R</td><td>Reconnect the trainer</td></tr>
                 <tr><td>[ / ]</td><td>Simulated trainer power −/+10 W</td></tr>
+                <tr><td>X</td><td>Simulate a trainer dropout (simulator only)</td></tr>
               </tbody>
             </table>
             <button onClick={() => setShowHelp(false)}>Close</button>

@@ -221,6 +221,8 @@ table.laps { width: 100%; border-collapse: collapse; margin: 10px 0; }
 .badge-erg { background: #1f6feb; }
 .badge-sim { background: #2d7d46; }
 .badge-warn { background: #8a5a00; }
+.badge-bad { background: #a1262d; }
+button.badge { border: none; color: inherit; cursor: pointer; font-family: inherit; line-height: inherit; }
 /* workout interval list (left panel) */
 .ivl { margin-bottom: 8px; font-variant-numeric: tabular-nums; }
 .ivl-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; color: #c3ccd8; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 5px; }
@@ -269,6 +271,29 @@ table.laps { width: 100%; border-collapse: collapse; margin: 10px 0; }
 .hud-controls button { background: rgba(10, 13, 18, 0.82); padding: 6px 8px; }
 .hud-controls .span2 { grid-column: span 2; }
 .hud-controls button.danger { background: #4a171a; }
+.hud-controls .trainer-btn { display: flex; align-items: center; justify-content: center; gap: 6px; }
+
+/* Trainer connection alert (in a ride) */
+.conn-alert {
+  position: absolute; top: 230px; left: 50%; transform: translateX(-50%); z-index: 15;
+  width: min(440px, calc(100% - 32px)); padding: 14px 16px; border-radius: 12px;
+  background: rgba(16, 20, 27, 0.95); border: 1px solid var(--border); box-shadow: 0 8px 30px rgba(0,0,0,0.5);
+}
+.conn-alert.bad { border-color: #c2414a; box-shadow: 0 0 0 2px rgba(194,65,74,0.35), 0 8px 30px rgba(0,0,0,0.5); }
+.conn-alert-title { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+.conn-alert p { margin: 8px 0 10px; }
+.conn-err { color: #ff8a8f; }
+
+/* Settings → Devices */
+.device-card { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.device-meta { display: flex; flex-direction: column; gap: 2px; }
+.device-check { font-size: 13px; padding: 6px 10px; border-radius: 8px; }
+.device-check.ok { background: rgba(46, 160, 67, 0.15); color: #7ee2a0; }
+.device-check.bad { background: rgba(194, 65, 74, 0.15); color: #ff9aa0; }
+.conn-pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #2a3240; }
+.conn-pill.conn-connected { background: rgba(46, 160, 67, 0.25); color: #7ee2a0; }
+.conn-pill.conn-connecting, .conn-pill.conn-reconnecting { background: rgba(227, 179, 65, 0.2); color: #f0cf7a; }
+.conn-pill.conn-disconnected { background: rgba(194, 65, 74, 0.25); color: #ff9aa0; }
 .hud-bottom { position: absolute; left: 12px; right: 12px; bottom: 12px; background: rgba(10, 13, 18, 0.7); border-radius: 10px; padding: 6px; pointer-events: none; }
 .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.55); display: grid; place-items: center; z-index: 20; }
 .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; min-width: 320px; }

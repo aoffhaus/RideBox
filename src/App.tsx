@@ -16,6 +16,7 @@ import { Builder } from './ui/Builder';
 import { Summary } from './ui/Summary';
 import { History } from './ui/History';
 import { SettingsPage } from './ui/SettingsPage';
+import { DeviceSettings } from './ui/DeviceSettings';
 import { WorkoutChart } from './ui/WorkoutChart';
 import { distUnit, elevUnit, fmtDist, fmtElev } from './ui/format';
 import { DEFAULT_STRAVA, canReadActivities, completeOAuth, initStrava, isConnected, loadStrava, parseOAuthReturn, parseServerReturn, type StravaConfig } from './strava/strava';
@@ -161,6 +162,8 @@ export function App() {
   const [selected, setSelected] = useState<string>('free');
   const [route, setRoute] = useState<RoutePresetId | 'portal'>('rolling');
   const [session, setSession] = useState<RideSession | null>(null);
+  const sessionRef = useRef<RideSession | null>(null);
+  sessionRef.current = session;
   const [summary, setSummary] = useState<RideRecord | null>(null);
   const [editing, setEditing] = useState<StoredWorkout | null | undefined>(undefined);
   const [error, setError] = useState('');
@@ -428,32 +431,74 @@ export function App() {
   /** Closing the picker without choosing a device: Chrome reports "User cancelled". */
   const isCancel = (e: unknown) => (e as Error).name === 'NotFoundError' && /cancel/i.test((e as Error).message);
 
+  /** Opens the device picker; the old trainer stays connected unless a new one is chosen. Throws on failure. */
+  async function pairNewTrainer(showAll = false) {
+    const old = trainer;
+    const t = await pairTrainer(() => riderRef.current.riderKg, setTrainerState, showAll, () => {
+      if (!old) return;
+      old.onState = undefined;
+      old.disconnect();
+    });
+    setTrainer(t);
+    setTrainerState(t.state);
+    // mid-ride: hand the new trainer to the ride
+    sessionRef.current?.replaceTrainer(t);
+  }
   async function connectTrainer(showAll = false) {
     setError('');
     setPairHelp(null);
     try {
-      trainer?.disconnect();
-      const t = await pairTrainer(() => riderRef.current.riderKg, setTrainerState, showAll);
-      setTrainer(t);
+      await pairNewTrainer(showAll);
     } catch (e) {
       if (isCancel(e)) setPairHelp('trainer');
       else setError(`Trainer: ${(e as Error).message}`);
-      setTrainerState(trainer ? trainerState : 'disconnected');
     }
+  }
+  /** Reconnect the current trainer without the picker. Throws on failure. */
+  async function reconnectTrainer() {
+    if (!trainer) return pairNewTrainer();
+    await trainer.reconnect();
   }
   async function connectHrm(showAll = false) {
     setError('');
     setPairHelp(null);
     try {
-      hrm?.disconnect();
-      const h = await pairHeartRate(setHrmState, showAll);
+      const old = hrm;
+      const h = await pairHeartRate(setHrmState, showAll, () => {
+        if (!old) return;
+        old.onState = undefined;
+        old.disconnect();
+      });
       setHrm(h);
+      setHrmState(h.state);
     } catch (e) {
       if (isCancel(e)) setPairHelp('hrm');
       else setError(`Heart rate: ${(e as Error).message}`);
     }
   }
+  async function reconnectHrm() {
+    if (!hrm) return connectHrm();
+    await hrm.reconnect();
+  }
+  function disconnectTrainer() {
+    if (!trainer) return;
+    trainer.onState = undefined;
+    trainer.disconnect();
+    setTrainer(null);
+    setTrainerState('disconnected');
+    setLivePower(null);
+  }
+  function disconnectHrm() {
+    if (!hrm) return;
+    hrm.onState = undefined;
+    hrm.disconnect();
+    setHrm(null);
+    setHrmState('disconnected');
+    setLiveHr(null);
+  }
   function useSimulator() {
+    if (trainer) trainer.onState = undefined;
+    if (hrm) hrm.onState = undefined;
     trainer?.disconnect();
     hrm?.disconnect();
     const t = new SimulatedTrainer();
@@ -618,7 +663,20 @@ export function App() {
     );
   }
 
-  if (session) return <RideScreen session={session} settings={rider} onEnd={endRide} onSettingsChange={updateSettings} />;
+  if (session)
+    return (
+      <RideScreen
+        session={session}
+        settings={rider}
+        onEnd={endRide}
+        onSettingsChange={updateSettings}
+        trainerState={trainerState}
+        hrmState={hrm ? hrmState : null}
+        onReconnectTrainer={reconnectTrainer}
+        onPairTrainer={bluetoothAvailable() ? pairNewTrainer : undefined}
+        onReconnectHrm={reconnectHrm}
+      />
+    );
 
   const todays = guest ? [] : calendar.filter((c) => c.date === today() && c.status === 'planned').sort((x, y) => (x.order ?? 0) - (y.order ?? 0));
   const selPlanned = guest ? undefined : calendar.find((c) => `cal:${c.id}` === selected);
@@ -651,12 +709,28 @@ export function App() {
           <span className="device">
             <StatusDot s={trainerState} /> {trainer ? trainer.name : 'No trainer'}
             {trainer && livePower != null && <b> {livePower} W</b>}
-            <button onClick={() => connectTrainer()} disabled={!bluetoothAvailable()}>{trainer && trainer.kind !== 'simulated' ? 'Reconnect' : 'Connect trainer'}</button>
+            {trainer && trainer.kind !== 'simulated' ? (
+              <button
+                onClick={() => reconnectTrainer().catch((e) => setError(`Trainer: couldn't reconnect (${(e as Error).message}). Try pairing it again in Settings → Devices.`))}
+                disabled={trainerState === 'connecting'}
+                title="Reconnect to this trainer (pair a different one in Settings → Devices)"
+              >
+                {trainerState === 'reconnecting' ? 'Reconnecting…' : 'Reconnect'}
+              </button>
+            ) : (
+              <button onClick={() => connectTrainer()} disabled={!bluetoothAvailable()}>Connect trainer</button>
+            )}
           </span>
           <span className="device">
             <StatusDot s={hrmState} /> {hrm ? hrm.name : 'No HRM'}
             {hrm && liveHr != null && <b> {liveHr} bpm</b>}
-            <button onClick={() => connectHrm()} title="Heart-rate strap or a Garmin watch broadcasting heart rate" disabled={!bluetoothAvailable()}>{hrm && !(hrm instanceof SimulatedHrm) ? 'Reconnect' : 'Connect HRM'}</button>
+            {hrm && !(hrm instanceof SimulatedHrm) ? (
+              <button onClick={() => reconnectHrm().catch((e) => setError(`Heart rate: couldn't reconnect (${(e as Error).message}). Try pairing it again in Settings → Devices.`))} title="Reconnect to this heart-rate monitor">
+                Reconnect
+              </button>
+            ) : (
+              <button onClick={() => connectHrm()} title="Heart-rate strap or a Garmin watch broadcasting heart rate" disabled={!bluetoothAvailable()}>Connect HRM</button>
+            )}
           </span>
           <button className="ghost" onClick={useSimulator} title="Try the app without hardware">Simulator</button>
           {isPhone && (
@@ -990,6 +1064,20 @@ export function App() {
         />
       ) : guest ? (
         <SettingsPage riderOnly settings={rider} onSave={updateSettings} strava={strava} onStravaChange={setStrava}>
+          <DeviceSettings
+            trainer={trainer}
+            trainerState={trainerState}
+            hrm={hrm}
+            hrmState={hrmState}
+            livePower={livePower}
+            liveHr={liveHr}
+            onReconnectTrainer={reconnectTrainer}
+            onPairTrainer={() => void connectTrainer()}
+            onDisconnectTrainer={disconnectTrainer}
+            onReconnectHrm={reconnectHrm}
+            onPairHrm={() => void connectHrm()}
+            onDisconnectHrm={disconnectHrm}
+          />
           <h2>Profile</h2>
           <div className="card">
             <div className="row space">
@@ -1026,7 +1114,22 @@ export function App() {
           strava={strava}
           onStravaChange={setStrava}
           onImported={refresh}
-        />
+        >
+          <DeviceSettings
+            trainer={trainer}
+            trainerState={trainerState}
+            hrm={hrm}
+            hrmState={hrmState}
+            livePower={livePower}
+            liveHr={liveHr}
+            onReconnectTrainer={reconnectTrainer}
+            onPairTrainer={() => void connectTrainer()}
+            onDisconnectTrainer={disconnectTrainer}
+            onReconnectHrm={reconnectHrm}
+            onPairHrm={() => void connectHrm()}
+            onDisconnectHrm={disconnectHrm}
+          />
+        </SettingsPage>
       )}
       {coachOverlays}
     </div>

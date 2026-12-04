@@ -11,6 +11,9 @@ function fakeTrainer() {
     kind: 'simulated',
     name: 'fake',
     canControl: true,
+    state: 'connected',
+    lastDataAt: 0,
+    async reconnect() {},
     calls,
     onData: undefined as ((s: TrainerSample) => void) | undefined,
     async setTargetPower(w: number) {
