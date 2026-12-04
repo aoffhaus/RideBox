@@ -4,7 +4,7 @@ import { bluetoothAvailable, pairHeartRate, pairTrainer } from './ble/bluetooth'
 import { SimulatedHrm, SimulatedTrainer } from './ble/simulated';
 import { RideSession } from './app/session';
 import type { RideRecord } from './app/recorder';
-import { DEFAULT_SETTINGS, deleteOne, deleteRide, getFlag, listAll, listRides, putOne, listWorkouts, loadSettings, saveRide, saveRidePhotos, saveSettings, saveWorkout, setFlag, uid, type Settings, type StoredWorkout } from './storage/db';
+import { DEFAULT_SETTINGS, deleteOne, deleteRide, patchRide, getFlag, listAll, listRides, putOne, listWorkouts, loadSettings, saveRide, saveRidePhotos, saveSettings, saveWorkout, setFlag, uid, type Settings, type StoredWorkout } from './storage/db';
 import { orderedPhotos } from './app/photos';
 import { BUILTIN_WORKOUTS } from './workout/builtin';
 import { flatten, formatDuration, plannedStats } from './workout/model';
@@ -21,6 +21,8 @@ import { WorkoutChart } from './ui/WorkoutChart';
 import { distUnit, elevUnit, fmtDist, fmtElev } from './ui/format';
 import { DEFAULT_STRAVA, canReadActivities, completeOAuth, initStrava, isConnected, loadStrava, parseOAuthReturn, parseServerReturn, type StravaConfig } from './strava/strava';
 import { renameRide, uploadRide } from './strava/uploadRide';
+import { uploadRideToGarmin } from './garmin/uploadRide';
+import { garminStatus } from './garmin/api';
 import { sync, type SyncStatus } from './storage/sync';
 import { importStravaActivities } from './strava/activities';
 import type { PlannedWorkout, StravaActivity, TrainingPlan } from './training/model';
@@ -537,6 +539,14 @@ export function App() {
     setRides((rs) => rs.map((x) => (x.id === r.id ? r : x)));
   }, []);
   const sendToStrava = useCallback((ride: RideRecord, opts: { hidden: boolean }) => void uploadRide(ride, opts, showRide), [showRide]);
+  const sendToGarminConnect = useCallback((ride: RideRecord) => void uploadRideToGarmin(ride, showRide), [showRide]);
+
+  /** After a ride: the automatic uploads the rider has on (Settings), one after the other so each sees the other's result. */
+  async function autoUpload(rec: RideRecord) {
+    let r = rec;
+    if (settings.autoUploadStrava && isConnected(strava)) r = await uploadRide(r, { hidden: false }, showRide);
+    if (settings.autoUploadGarmin !== false && (await garminStatus()).connected) r = await uploadRideToGarmin(r, showRide);
+  }
   const rename = useCallback(
     async (ride: RideRecord, name: string) => {
       if (profileId) {
@@ -580,6 +590,7 @@ export function App() {
       await saveRide(rec);
       await saveRidePhotos(rec.id, orderedPhotos(session.photos)).catch(() => {});
       setSummary(rec);
+      void autoUpload(rec);
       // ridden from the calendar: link it to that workout
       const planned = calendar.find((c) => `cal:${c.id}` === selected);
       if (planned) await saveCalendar([{ ...planned, status: 'done', rideId: rec.id }]);
@@ -799,6 +810,7 @@ export function App() {
           simple={!!guest}
           stravaConnected={!guest && isConnected(strava)}
           onStravaUpload={sendToStrava}
+          onGarminUpload={guest ? undefined : sendToGarminConnect}
           onRename={rename}
           onDelete={removeRide}
           onClose={() => setSummary(null)}
@@ -809,8 +821,7 @@ export function App() {
               setSummary(next);
               return;
             }
-            await saveRide(next);
-            showRide(next);
+            showRide((await patchRide(r.id, { feel })) ?? next);
           }}
         >
           {!guest && (() => {

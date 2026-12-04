@@ -926,3 +926,5 @@ a.m-btn { text-decoration: none; }
 .recovery-good { color: #4caf7a; }
 .recovery-warn { color: #e0a43a; }
 .recovery-bad { color: #e0605a; }
+.garmin-card { border-color: #1b4a66; }
+.garmin-link { color: #11a9ed; font-weight: 600; white-space: nowrap; }

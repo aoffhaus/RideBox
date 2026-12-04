@@ -1,16 +1,29 @@
 import { useEffect, useState } from 'react';
 import { connectGarmin, disconnectGarmin, garminStatus, type GarminStatus } from '../garmin/api';
 
-const DEFAULT_COMMAND = 'uvx --python 3.12 --from git+https://github.com/Taxuspt/garmin_mcp garmin-mcp-auth --token-path ~/.garminconnect-ridebox';
-const COPY_COMMAND = 'pbcopy < ~/.garminconnect-ridebox/garmin_tokens.json';
+const AUTH = 'uvx --python 3.12 --from git+https://github.com/Taxuspt/garmin_mcp garmin-mcp-auth --token-path';
+/** The one-time sign-in on the rider's computer, per system. */
+const STEPS = {
+  mac: {
+    install: 'brew install uv',
+    auth: `${AUTH} ~/.garminconnect-ridebox`,
+    copy: 'pbcopy < ~/.garminconnect-ridebox/garmin_tokens.json',
+  },
+  windows: {
+    install: 'winget install --id=astral-sh.uv -e',
+    auth: `${AUTH} "$HOME\\.garminconnect-ridebox"`,
+    copy: 'Get-Content "$HOME\\.garminconnect-ridebox\\garmin_tokens.json" | Set-Clipboard',
+  },
+} as const;
 
-/** Settings → Garmin: connect with a token file made on the rider's computer, see status, disconnect. */
+/** Settings → Garmin: connect with a token file made on the rider's computer (Mac or Windows), see status, disconnect. */
 export function GarminSettings() {
   const [st, setSt] = useState<GarminStatus | null>(null);
   const [tokens, setTokens] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [copied, setCopied] = useState('');
+  const [os, setOs] = useState<'mac' | 'windows'>(() => (/Win/i.test(navigator.userAgent) ? 'windows' : 'mac'));
 
   useEffect(() => {
     garminStatus().then(setSt);
@@ -26,7 +39,7 @@ export function GarminSettings() {
     );
   }
 
-  const command = st.setupCommand ?? DEFAULT_COMMAND;
+  const steps = STEPS[os];
   const copy = async (text: string, what: string) => {
     await navigator.clipboard.writeText(text);
     setCopied(what);
@@ -81,22 +94,31 @@ export function GarminSettings() {
             Claude can tell a good day for intervals from a day to back off.
           </p>
           <p className="muted small">
-            Garmin has no sign-in for personal apps, so you sign in once on your Mac and paste the token it saves. Your Garmin password never reaches RideBox.
+            Garmin has no sign-in for personal apps, so you sign in once on a computer and paste the token it saves. Your Garmin password never reaches
+            RideBox. Do this once, on any one computer: the connection is kept on your RideBox server, so every computer and phone you use RideBox on gets it.
           </p>
+          <div className="seg" role="group" aria-label="Your computer">
+            {(['mac', 'windows'] as const).map((k) => (
+              <button key={k} className={os === k ? 'active' : ''} aria-pressed={os === k} onClick={() => setOs(k)}>{k === 'mac' ? 'Mac' : 'Windows'}</button>
+            ))}
+          </div>
           <ol className="steps">
             <li>
-              Install <a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noreferrer">uv</a> if you don&apos;t have it:{' '}
-              <code>brew install uv</code>
+              Install <a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noreferrer">uv</a> if you don&apos;t have it.{' '}
+              {os === 'mac' ? <>In Terminal:</> : <>In PowerShell (then close and reopen PowerShell):</>}
+              <pre className="code-block">{steps.install}</pre>
+              <button className="ghost small-btn" onClick={() => copy(steps.install, 'install')}>{copied === 'install' ? 'Copied' : 'Copy command'}</button>
             </li>
             <li>
-              In Terminal, run this and sign in with your Garmin email, password and MFA code if asked:
-              <pre className="code-block">{command}</pre>
-              <button className="ghost small-btn" onClick={() => copy(command, 'cmd')}>{copied === 'cmd' ? 'Copied' : 'Copy command'}</button>
+              Run this and sign in with your Garmin email, password and MFA code if asked:
+              <pre className="code-block">{steps.auth}</pre>
+              <button className="ghost small-btn" onClick={() => copy(steps.auth, 'cmd')}>{copied === 'cmd' ? 'Copied' : 'Copy command'}</button>
+              {os === 'windows' && <div className="muted small">If it says git isn&apos;t found, run <code>winget install --id Git.Git -e</code>, reopen PowerShell and try again.</div>}
             </li>
             <li>
               Copy the token file to the clipboard:
-              <pre className="code-block">{COPY_COMMAND}</pre>
-              <button className="ghost small-btn" onClick={() => copy(COPY_COMMAND, 'copy')}>{copied === 'copy' ? 'Copied' : 'Copy command'}</button>
+              <pre className="code-block">{steps.copy}</pre>
+              <button className="ghost small-btn" onClick={() => copy(steps.copy, 'copy')}>{copied === 'copy' ? 'Copied' : 'Copy command'}</button>
             </li>
             <li>Paste it here and click <b>Connect Garmin</b>.</li>
           </ol>
@@ -106,7 +128,7 @@ export function GarminSettings() {
             {msg && <span className="small">{msg}</span>}
           </div>
           <p className="muted small">
-            Use the separate folder in the command (<code>~/.garminconnect-ridebox</code>) just for RideBox: Garmin replaces the token each time it&apos;s
+            Use the separate folder in the command (<code>.garminconnect-ridebox</code>) just for RideBox: Garmin replaces the token each time it&apos;s
             refreshed, so a copy also used by another tool would stop working. If Garmin stops accepting it (garmin_mcp expects a fresh sign-in about every six
             months), run the command again with <code>--force-reauth</code> and paste the new file.
           </p>

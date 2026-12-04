@@ -105,6 +105,21 @@ export function SettingsPage({ settings, onSave, strava, onStravaChange, onImpor
       <StravaSettings config={strava} onChange={onStravaChange} onImported={onImported} />
       <GarminSettings />
 
+      <h2>After each ride</h2>
+      <p className="muted small">Uploads start as soon as you end a ride and show on its summary. Saved right away.</p>
+      <label className="row">
+        <input type="checkbox" checked={settings.autoUploadGarmin !== false} onChange={(e) => onSave({ ...settings, autoUploadGarmin: e.target.checked })} />
+        Upload to Garmin Connect (when Garmin is connected)
+      </label>
+      <label className="row">
+        <input type="checkbox" checked={!!settings.autoUploadStrava} onChange={(e) => onSave({ ...settings, autoUploadStrava: e.target.checked })} />
+        Upload to Strava (when Strava is connected)
+      </label>
+      <p className="muted small">
+        If Garmin Connect also syncs to your Strava, uploading to both can put the ride on Strava twice. Strava usually spots the second copy as a duplicate;
+        if it doesn&apos;t, turn one of these off.
+      </p>
+
       <h2>TrainerRoad workouts</h2>
       <ol className="steps">
         <li>

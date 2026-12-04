@@ -110,6 +110,18 @@ export async function listRides(): Promise<RideRecord[]> {
 export async function saveRide(r: RideRecord) {
   await put('rides', r);
 }
+/**
+ * Changes some fields of a stored ride, reading the latest copy first so a
+ * background upload doesn't undo an edit made meanwhile (a rename, how it
+ * felt). Returns the saved ride, or null if it was deleted.
+ */
+export async function patchRide(id: string, patch: Partial<RideRecord>): Promise<RideRecord | null> {
+  const cur = (await (await db()).get('rides', id)) as RideRecord | undefined;
+  if (!cur) return null;
+  const next = { ...cur, ...patch };
+  await put('rides', next);
+  return next;
+}
 export async function deleteRide(id: string) {
   await del('rides', id);
   await (await db()).delete('ride_photos', id);

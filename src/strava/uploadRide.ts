@@ -1,8 +1,9 @@
 import type { RideRecord } from '../app/recorder';
 import { rideFileName, rideToFit } from '../export/fit';
 import { formatDuration } from '../workout/model';
-import { saveRide } from '../storage/db';
+import { patchRide } from '../storage/db';
 import { updateActivity, uploadFit } from './strava';
+import { renameOnGarmin } from '../garmin/api';
 import { ZONE_NAMES, zoneOfFraction } from '../training/levels';
 
 /** The workout's focus, or for a free ride (or an older record) the zone its IF lands in. */
@@ -10,7 +11,7 @@ export function rideFocus(ride: RideRecord): string {
   return ride.focus ?? ZONE_NAMES[zoneOfFraction(ride.summary.if)];
 }
 
-function description(ride: RideRecord) {
+export function description(ride: RideRecord) {
   const s = ride.summary;
   const parts = [
     ride.workoutName ? `Workout: ${ride.workoutName}` : 'Free ride',
@@ -27,9 +28,9 @@ function description(ride: RideRecord) {
  */
 export async function uploadRide(ride: RideRecord, opts: { hidden: boolean }, onUpdate?: (r: RideRecord) => void): Promise<RideRecord> {
   const set = async (strava: RideRecord['strava']) => {
-    ride = { ...ride, strava };
-    await saveRide(ride);
-    onUpdate?.(ride);
+    const saved = await patchRide(ride.id, { strava });
+    ride = saved ?? { ...ride, strava };
+    if (saved) onUpdate?.(saved);
   };
   await set({ status: 'uploading' });
   try {
@@ -54,16 +55,20 @@ export async function uploadRide(ride: RideRecord, opts: { hidden: boolean }, on
   return ride;
 }
 
-/** Renames a ride locally and, if it's on Strava, there too. */
+/** Renames a ride locally and, if it's on Strava or Garmin, there too. */
 export async function renameRide(ride: RideRecord, name: string): Promise<{ ride: RideRecord; stravaError?: string }> {
-  const next = { ...ride, name };
-  await saveRide(next);
+  const next = (await patchRide(ride.id, { name })) ?? { ...ride, name };
+  const errors: string[] = [];
   if (ride.strava?.status === 'done' && ride.strava.activityId) {
     try {
       await updateActivity(ride.strava.activityId, { name });
     } catch (e) {
-      return { ride: next, stravaError: (e as Error).message };
+      errors.push(`Strava: ${(e as Error).message}`);
     }
   }
-  return { ride: next };
+  if (ride.garmin?.status === 'done' && ride.garmin.activityId) {
+    const err = await renameOnGarmin(ride.garmin.activityId, name);
+    if (err) errors.push(`Garmin: ${err}`);
+  }
+  return errors.length ? { ride: next, stravaError: errors.join(' · ') } : { ride: next };
 }

@@ -36,6 +36,10 @@ export interface Settings {
   effortReactions: number;
   /** strength of the sprint rush (speed blur, wider view, glow flare): 0 off … 1.5 dramatic */
   sprintEffect: number;
+  /** upload each finished ride to Garmin Connect when Garmin is connected (default on) */
+  autoUploadGarmin?: boolean;
+  /** upload each finished ride to Strava when Strava is connected (default off) */
+  autoUploadStrava?: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

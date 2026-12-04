@@ -11,6 +11,7 @@ import { downloadBlob, rideFileName, rideToFit, sendToGarmin } from '../export/f
 import { formatDuration } from '../workout/model';
 import { distUnit, elevUnit, fmtDist, fmtElev, r0 } from './format';
 import { activityUrl } from '../strava/strava';
+import { garminActivityUrl, garminStatus } from '../garmin/api';
 import { renderStatCard } from './statCard';
 
 /** Upload options / status for the ride. */
@@ -55,6 +56,39 @@ function StravaPanel({ ride, connected, onUpload }: { ride: RideRecord; connecte
         Strava doesn&apos;t let apps upload as Only You; to make every upload private, set{' '}
         <a href="https://www.strava.com/settings/privacy" target="_blank" rel="noreferrer">Privacy Controls → Activities</a> to Only You on Strava.
       </div>
+    </div>
+  );
+}
+
+/** Garmin Connect upload status for the ride (Garmin connected in Settings). */
+function GarminPanel({ ride, onUpload }: { ride: RideRecord; onUpload: (r: RideRecord) => void }) {
+  const g = ride.garmin;
+  if (g?.status === 'done') {
+    return (
+      <div className="card garmin-card">
+        <div className="row space">
+          <b>On Garmin Connect</b>
+          {g.activityId ? (
+            <a className="garmin-link" href={garminActivityUrl(g.activityId)} target="_blank" rel="noreferrer">View on Garmin ↗</a>
+          ) : (
+            <span className="muted small">Garmin is still processing it</span>
+          )}
+        </div>
+        {g.error && <div className="small strava-error">{g.error}</div>}
+        <div className="muted small strava-status">Renaming the ride here renames it on Garmin too.</div>
+      </div>
+    );
+  }
+  const uploading = g?.status === 'uploading';
+  return (
+    <div className="card garmin-card">
+      <div className="row space">
+        <span className="muted small">{uploading ? 'Sending to Garmin Connect…' : g?.status === 'error' ? 'The Garmin upload didn’t go through.' : 'Not on Garmin Connect yet.'}</span>
+        <button className="garmin" disabled={uploading} onClick={() => onUpload(ride)}>
+          {uploading ? 'Uploading to Garmin…' : g?.status === 'error' ? 'Retry Garmin upload' : 'Upload to Garmin'}
+        </button>
+      </div>
+      {g?.status === 'error' && <div className="small strava-error">Garmin: {g.error}</div>}
     </div>
   );
 }
@@ -144,7 +178,7 @@ function FeelPicker({ ride, onFeel }: { ride: RideRecord; onFeel: (r: RideRecord
   );
 }
 
-export function Summary({ ride, settings, stravaConnected, onStravaUpload, onRename, onDelete, onClose, onFeel, children, simple }: {
+export function Summary({ ride, settings, stravaConnected, onStravaUpload, onGarminUpload, onRename, onDelete, onClose, onFeel, children, simple }: {
   ride: RideRecord;
   /** guest profile: no feel rating, Strava upload or power curve against the owner's history */
   simple?: boolean;
@@ -154,6 +188,8 @@ export function Summary({ ride, settings, stravaConnected, onStravaUpload, onRen
   settings: Settings;
   stravaConnected: boolean;
   onStravaUpload: (r: RideRecord, opts: { hidden: boolean }) => void;
+  /** upload through the Worker (Garmin connected); without it, the manual Import Data route */
+  onGarminUpload?: (r: RideRecord) => void;
   onRename: (r: RideRecord, name: string) => Promise<string | undefined>;
   onDelete: (r: RideRecord) => void;
   onClose: () => void;
@@ -165,14 +201,25 @@ export function Summary({ ride, settings, stravaConnected, onStravaUpload, onRen
   const [name, setName] = useState(ride.name);
   const [renameMsg, setRenameMsg] = useState('');
   const [garminHint, setGarminHint] = useState(false);
+  // Garmin connected in Settings: uploads go through the Worker instead of Import Data
+  const [garminOn, setGarminOn] = useState(false);
+  useEffect(() => {
+    if (simple || !onGarminUpload) return;
+    let live = true;
+    garminStatus().then((st) => live && setGarminOn(st.connected));
+    return () => {
+      live = false;
+    };
+  }, [simple, onGarminUpload]);
+  const garminDirect = garminOn && !!onGarminUpload && !simple;
   useEffect(() => setName(ride.name), [ride.id, ride.name]);
   const commitName = async () => {
     const n = name.trim();
     if (!n) return setName(ride.name);
     if (n === ride.name) return;
     const err = await onRename(ride, n);
-    const onStrava = ride.strava?.status === 'done';
-    setRenameMsg(err ? `Renamed here, but not on Strava: ${err}` : onStrava ? 'Renamed here and on Strava ✓' : 'Renamed ✓');
+    const where = [ride.strava?.status === 'done' && 'Strava', ride.garmin?.status === 'done' && ride.garmin.activityId && 'Garmin'].filter(Boolean).join(' and ');
+    setRenameMsg(err ? `Renamed here, but not everywhere: ${err}` : where ? `Renamed here and on ${where} ✓` : 'Renamed ✓');
     setTimeout(() => setRenameMsg(''), err ? 8000 : 2500);
   };
   const del = () => {
@@ -201,16 +248,18 @@ export function Summary({ ride, settings, stravaConnected, onStravaUpload, onRen
         </div>
         <div className="row">
           <button onClick={() => downloadBlob(rideToFit(ride), rideFileName(ride))}>Download .fit</button>
-          <button
-            className="garmin"
-            title="Downloads the .fit and opens Garmin Connect's Import Data page: drop the file there"
-            onClick={() => {
-              sendToGarmin(ride);
-              setGarminHint(true);
-            }}
-          >
-            Garmin Connect ↗
-          </button>
+          {!garminDirect && !ride.garmin?.activityId && (
+            <button
+              className="garmin"
+              title="Downloads the .fit and opens Garmin Connect's Import Data page: drop the file there"
+              onClick={() => {
+                sendToGarmin(ride);
+                setGarminHint(true);
+              }}
+            >
+              Garmin Connect ↗
+            </button>
+          )}
           <button className="danger" onClick={del}>Delete ride</button>
           <button className="primary" onClick={onClose}>Done</button>
         </div>
@@ -224,6 +273,7 @@ export function Summary({ ride, settings, stravaConnected, onStravaUpload, onRen
       {!simple && <FeelPicker ride={ride} onFeel={onFeel} />}
       {children}
       {!simple && <StravaPanel ride={ride} connected={stravaConnected} onUpload={(r, opts) => onStravaUpload({ ...r, name: name.trim() || r.name }, opts)} />}
+      {!simple && (garminDirect || ride.garmin) && onGarminUpload && <GarminPanel ride={ride} onUpload={(r) => onGarminUpload({ ...r, name: name.trim() || r.name })} />}
       <RidePhotos ride={ride} settings={settings} />
       <div className="stats-grid">
         {[

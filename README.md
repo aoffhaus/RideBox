@@ -11,7 +11,7 @@ There are no social features or game mechanics. RideBox runs on your own Cloudfl
    macOS asks once whether Chrome can use Bluetooth (System Settings → Privacy & Security → Bluetooth).
 3. On **Ride**, pick a workout (or Free ride) and a route, then **Start ride**. The workout clock starts when you pedal.
    Pick **Portal Run** as the route to turn every interval gate of an ERG workout into a portal: ride through it and you land at a random spot in a random world (never the one you're in). Portals only open while ERG holds your power, so the jump in gradient is never felt; the last gate (the finish) is an ordinary arch, and the saved ride is named after the workout.
-4. After the ride, rename it if you like and click **Upload to Strava** (once connected, see below), or delete it. **Garmin Connect ↗** downloads the .fit and opens Garmin Connect's Import Data page so you can drop it in (Garmin has no upload API for personal apps). You can also download the **.fit** and upload it to intervals.icu, TrainingPeaks, or TrainerRoad.
+4. After the ride, rename it if you like and click **Upload to Strava** (once connected, see below), or delete it. With Garmin connected (see *Garmin*), rides upload to Garmin Connect by themselves; without it, **Garmin Connect ↗** downloads the .fit and opens Garmin Connect's Import Data page so you can drop it in. You can also download the **.fit** and upload it to intervals.icu, TrainingPeaks, or TrainerRoad.
 
 No trainer nearby? Click **Simulator** to try everything with a fake trainer and heart-rate strap.
 
@@ -97,18 +97,21 @@ Dates use your time zone: the app saves it the first time it opens after this up
 
 The connector only sees the account that approved it, and removing that account cuts it off at once. Its sign-ins live in D1 (migration `0005_mcp.sql`). A connection lasts as long as you use it at least every 60 days. To disconnect, remove the connector in Claude.
 
-## Garmin recovery data
+## Garmin
 
-Connect your Garmin account to bring your watch's **recovery data** into RideBox: sleep score and hours, overnight HRV against your own baseline, resting heart rate, Body Battery, stress and training readiness.
+Connect your Garmin account to send your rides to Garmin Connect automatically, and to bring your watch's **recovery data** into RideBox: sleep score and hours, overnight HRV against your own baseline, resting heart rate, Body Battery, stress and training readiness.
 
 - **Fitness** (and *Progress* on a phone) shows a **Recovery** card with last night's numbers and a two-week table.
 - The **Claude coach** reads the last 7 days before building a plan, adjusting the calendar or picking today's ride, and eases off when readiness is low, HRV is below your baseline for several days, or sleep was poor. It weighs this with your form and how you say you feel, so one bad night doesn't cancel a key session.
 - The **Claude connector** gets a `get_recovery` tool, and `get_training_summary` includes the last 7 days.
-- Rides still come in through Strava. Garmin Connect → Strava sync brings your outdoor rides over as before.
+- **Automatic uploads** (Settings → *After each ride*): each finished ride goes to Garmin Connect as soon as you end it, named after the workout, with the workout summary as its description. It's sent as a Garmin Edge ride, so Garmin's training load, training status and recovery time count it. Its summary shows *On Garmin Connect* with a link, or the error and a **Retry** button, and renaming a ride renames it on Garmin too. You can also turn on automatic Strava uploads there. If Garmin Connect also syncs to your Strava, using both can put the ride on Strava twice; Strava usually catches the duplicate, and if it doesn't, turn one off. Guest-profile rides are never uploaded.
+- Outdoor rides still come in through Strava. Garmin Connect → Strava sync brings them over as before.
 
-**Connecting** (Settings → Garmin; each rider connects their own). Garmin has no API for personal apps, and its sign-in page blocks logins from servers, so you sign in once on your Mac and paste the token it saves. RideBox never sees your Garmin password.
+**Connecting** (Settings → Garmin; each rider connects their own). Garmin has no API for personal apps, and its sign-in page blocks logins from servers, so you sign in once on a computer and paste the token it saves. RideBox never sees your Garmin password. Do it once, on any computer: the connection is kept on the server, so every computer and phone you use RideBox on gets it.
 
-1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) (`brew install uv`).
+On a **Mac**, in Terminal:
+
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/): `brew install uv`
 2. Sign in with [garmin_mcp](https://github.com/Taxuspt/garmin_mcp)'s sign-in tool (it handles MFA):
    ```bash
    uvx --python 3.12 --from git+https://github.com/Taxuspt/garmin_mcp garmin-mcp-auth --token-path ~/.garminconnect-ridebox
@@ -116,6 +119,18 @@ Connect your Garmin account to bring your watch's **recovery data** into RideBox
 3. Copy the token file, paste it into **Settings → Garmin** and click **Connect Garmin**:
    ```bash
    pbcopy < ~/.garminconnect-ridebox/garmin_tokens.json
+   ```
+
+On **Windows**, in PowerShell:
+
+1. Install uv, then close and reopen PowerShell: `winget install --id=astral-sh.uv -e`
+2. Sign in (if it says git isn't found: `winget install --id Git.Git -e`, reopen PowerShell, try again):
+   ```powershell
+   uvx --python 3.12 --from git+https://github.com/Taxuspt/garmin_mcp garmin-mcp-auth --token-path "$HOME\.garminconnect-ridebox"
+   ```
+3. Copy the token file, paste it into **Settings → Garmin** and click **Connect Garmin**:
+   ```powershell
+   Get-Content "$HOME\.garminconnect-ridebox\garmin_tokens.json" | Set-Clipboard
    ```
 
 The Worker checks the token with Garmin, keeps it in D1 (migration `0008_garmin.sql`) and refreshes it the way Garmin's mobile app does, and the browser never gets it back. Keep that token folder for RideBox only: Garmin issues a new refresh token at each refresh, so if another tool also uses the same file, one of them stops working. If Garmin stops accepting the token, Settings shows the error. Run the command again with `--force-reauth` and paste the new file. Recovery days are cached in D1. Past days are fetched once; today and yesterday are refreshed at most every 30 minutes while you look at them. **Disconnect** deletes the token and the cached days.

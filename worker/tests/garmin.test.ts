@@ -263,3 +263,77 @@ describe('Garmin in the coach and the connector', () => {
     await expect(tool.run({ from: '2026-01-01', to: '2026-12-03' }, ctx('u1'))).rejects.toThrow(/At most/);
   });
 });
+
+describe('uploading rides to Garmin', () => {
+  const upload = async (db: D1Database, query = 'file=RideBox_ride.fit&name=Sweet%20Spot%203x12&description=Ridden%20on%20RideBox') => {
+    const url = new URL(`https://ride.example/api/garmin/upload?${query}`);
+    const res = await garmin(db, new Request(url, { method: 'POST', body: new Uint8Array([1, 2, 3, 4]) }), url, 'upload', 'u1');
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  const connected = async () => {
+    const db = await fakeD1();
+    await garminStore(db, 'u1').put(auth());
+    return db;
+  };
+
+  it('uploads the .fit as Import Data does, then names the activity', async () => {
+    const db = await connected();
+    let sent: FormData | undefined;
+    let renamed: unknown;
+    const calls = garminFetch(async (url, init) => {
+      if (url.pathname === '/upload-service/upload') {
+        sent = init.body as FormData;
+        return new Response(JSON.stringify({ detailedImportResult: { successes: [{ internalId: 987 }], failures: [] } }), { status: 201 });
+      }
+      if (url.pathname === '/activity-service/activity/987' && init.method === 'PUT') {
+        renamed = JSON.parse(init.body as string);
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    expect(await upload(db)).toEqual({ status: 200, body: { activityId: 987, duplicate: false } });
+    const file = sent?.get('file') as File;
+    expect(file.name).toBe('RideBox_ride.fit');
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect((calls[0][1].headers as Record<string, string>).Authorization).toMatch(/^Bearer /);
+    expect(renamed).toEqual({ activityName: 'Sweet Spot 3x12', description: 'Ridden on RideBox', activityId: 987 });
+  });
+
+  it('links the activity Garmin already has instead of failing on a duplicate', async () => {
+    const db = await connected();
+    const calls = garminFetch(() => new Response(JSON.stringify({ detailedImportResult: { successes: [], failures: [{ internalId: 555, messages: [{ code: 202, content: 'Duplicate Activity.' }] }] } }), { status: 409 }));
+    expect(await upload(db)).toEqual({ status: 200, body: { activityId: 555, duplicate: true } });
+    // the existing activity keeps its name
+    expect(calls).toHaveLength(1);
+  });
+
+  it('keeps the upload when renaming fails, and reports Garmin errors', async () => {
+    const db = await connected();
+    garminFetch((url) =>
+      url.pathname === '/upload-service/upload' ? new Response(JSON.stringify({ detailedImportResult: { successes: [{ internalId: 1 }] } }), { status: 201 }) : new Response(null, { status: 500 }),
+    );
+    const r = await upload(db);
+    expect(r.body).toMatchObject({ activityId: 1, duplicate: false });
+    expect(r.body.warning).toMatch(/couldn’t rename/);
+
+    garminFetch(() => new Response(JSON.stringify({ detailedImportResult: { failures: [{ messages: [{ code: 100, content: 'Invalid file.' }] }] } }), { status: 400 }));
+    const bad = await upload(db);
+    expect(bad.status).toBe(502);
+    expect(bad.body.error).toMatch(/400 \(Invalid file\.\)/);
+  });
+
+  it('refuses when Garmin is not connected, and renames activities on request', async () => {
+    const db = await fakeD1();
+    expect((await upload(db)).status).toBe(409);
+    await garminStore(db, 'u1').put(auth());
+    let body: unknown;
+    garminFetch(async (_url, init) => {
+      body = JSON.parse(init.body as string);
+      return new Response(null, { status: 204 });
+    });
+    const url = new URL('https://ride.example/api/garmin/activity/42');
+    const res = await garmin(db, new Request(url, { method: 'PUT', body: JSON.stringify({ name: ' New name ' }) }), url, 'activity/42', 'u1');
+    expect(res.status).toBe(200);
+    expect(body).toEqual({ activityName: 'New name', activityId: 42 });
+  });
+});

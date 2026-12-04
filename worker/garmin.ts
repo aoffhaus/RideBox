@@ -1,6 +1,6 @@
 // Garmin Connect, held by the Worker: recovery data (sleep, HRV, resting HR,
 // Body Battery, stress, training readiness) for the Fitness page, the Claude
-// connector and the coach.
+// connector and the coach, and uploading finished rides.
 //
 // Garmin has no public API for personal apps, and its sign-in page fights
 // automated logins (bot checks, MFA, TLS fingerprinting), so the Worker never
@@ -196,26 +196,80 @@ export class GarminClient {
     return exp !== null && this.now() / 1000 > exp - REFRESH_EARLY_S;
   }
 
-  /** GET a connectapi path. Returns null for "no data" (204, 404). */
-  async get(path: string, params?: Record<string, string | number>): Promise<unknown> {
+  /**
+   * Sends a request to connectapi with the bearer token, refreshing it first
+   * when it's about to expire and once more on a 401. `body` is rebuilt per
+   * attempt (a FormData can't be sent twice). Returns the response for any
+   * status but 401.
+   */
+  private async send(method: string, path: string, opts: { params?: Record<string, string | number>; body?: () => BodyInit; headers?: Record<string, string> } = {}): Promise<Response> {
     if (this.expiresSoon()) await this.refresh();
-    const url = `${API}${path}${params ? `?${new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]))}` : ''}`;
+    const q = opts.params ? `?${new URLSearchParams(Object.entries(opts.params).map(([k, v]) => [k, String(v)]))}` : '';
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(url, { headers: { ...NATIVE_HEADERS, Authorization: `Bearer ${this.auth.di_token}`, Accept: 'application/json' } }).catch(() => null);
+      const res = await fetch(`${API}${path}${q}`, {
+        method,
+        headers: { ...NATIVE_HEADERS, Authorization: `Bearer ${this.auth.di_token}`, Accept: 'application/json', ...opts.headers },
+        body: opts.body?.(),
+      }).catch(() => null);
       if (!res) throw new GarminError('Couldn’t reach Garmin Connect. Try again in a moment.', 0);
       if (res.status === 401 && attempt === 0) {
         await this.refresh();
         continue;
       }
-      if (res.status === 204 || res.status === 404) return null;
       if (res.status === 401) throw new GarminError(SIGNED_OUT, 401, true);
-      if (!res.ok) {
-        const hint = res.status === 429 ? ' Garmin’s request limit was reached; try again later.' : res.status === 403 ? ' Garmin may be blocking requests from the server.' : '';
-        throw new GarminError(`Garmin Connect answered ${res.status}.${hint}`, res.status);
-      }
-      const text = await res.text();
-      return text ? JSON.parse(text) : null;
+      return res;
     }
+  }
+
+  private static failure(res: Response, detail?: string): GarminError {
+    const hint = res.status === 429 ? ' Garmin’s request limit was reached; try again later.' : res.status === 403 ? ' Garmin may be blocking requests from the server.' : '';
+    return new GarminError(`Garmin Connect answered ${res.status}${detail ? ` (${detail})` : ''}.${hint}`, res.status);
+  }
+
+  /** GET a connectapi path. Returns null for "no data" (204, 404). */
+  async get(path: string, params?: Record<string, string | number>): Promise<unknown> {
+    const res = await this.send('GET', path, { params });
+    if (res.status === 204 || res.status === 404) return null;
+    if (!res.ok) throw GarminClient.failure(res);
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  /**
+   * Uploads an activity file, as Garmin Connect's Import Data page does.
+   * Resolves with the new activity's id; a file Garmin already has resolves
+   * with the existing activity's id and duplicate = true. The id can be
+   * missing when Garmin is still processing the file.
+   */
+  async upload(file: Uint8Array, fileName: string): Promise<{ activityId?: number; duplicate: boolean }> {
+    const res = await this.send('POST', '/upload-service/upload', {
+      body: () => {
+        const form = new FormData();
+        form.append('file', new Blob([file], { type: 'application/octet-stream' }), fileName);
+        return form;
+      },
+    });
+    const j = (await res.json().catch(() => ({}))) as {
+      detailedImportResult?: { successes?: { internalId?: number }[]; failures?: { internalId?: number; messages?: { code?: number; content?: string }[] }[] };
+    };
+    const r = j.detailedImportResult ?? {};
+    const ok = r.successes?.find((x) => x.internalId)?.internalId;
+    if (ok) return { activityId: ok, duplicate: false };
+    const fail = r.failures?.[0];
+    const msg = fail?.messages?.[0];
+    // a duplicate: Garmin answers 409 and names the activity it already has
+    if (res.status === 409 || msg?.code === 202 || /duplicate/i.test(msg?.content ?? '')) return { activityId: fail?.internalId, duplicate: true };
+    if (res.ok) return { duplicate: false };
+    throw GarminClient.failure(res, msg?.content);
+  }
+
+  /** Changes an activity's fields (activityName, description, …), as Garmin Connect's activity editor does. */
+  async updateActivity(activityId: number, fields: Record<string, unknown>): Promise<void> {
+    const res = await this.send('PUT', `/activity-service/activity/${activityId}`, {
+      body: () => JSON.stringify({ ...fields, activityId }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) throw GarminClient.failure(res);
   }
 
   /** The profile name Garmin's per-user endpoints are keyed by (looked up once, then saved). */
@@ -343,6 +397,45 @@ export async function garmin(db: D1Database, req: Request, url: URL, sub: string
   if (sub === 'disconnect' && req.method === 'POST') {
     await store.clear();
     return json({ ok: true });
+  }
+
+  if (sub === 'upload' && req.method === 'POST') {
+    // the app sends the ride's .fit as the body; name and description go along in the query
+    const auth = await store.get();
+    if (!auth) return json({ error: 'Garmin isn’t connected. Connect it in Settings.' }, 409);
+    const file = new Uint8Array(await req.arrayBuffer());
+    if (!file.length || file.length > 25_000_000) return json({ error: 'No activity file, or it’s too large.' }, 400);
+    const fileName = (url.searchParams.get('file') ?? 'ride.fit').replace(/[^\w.-]+/g, '_').slice(0, 120);
+    const name = url.searchParams.get('name')?.trim().slice(0, 200);
+    const description = url.searchParams.get('description')?.trim().slice(0, 2000);
+    const client = new GarminClient(auth, store);
+    try {
+      const r = await client.upload(file, fileName.endsWith('.fit') ? fileName : `${fileName}.fit`);
+      let warning: string | undefined;
+      // Garmin names uploads "Virtual Cycling": give it the ride's name (not when it was already there)
+      if (r.activityId && !r.duplicate && (name || description)) {
+        await client.updateActivity(r.activityId, { ...(name ? { activityName: name } : {}), ...(description ? { description } : {}) }).catch((e: Error) => (warning = `Uploaded, but couldn’t rename it on Garmin: ${e.message}`));
+      }
+      return json({ ...r, ...(warning ? { warning } : {}) });
+    } catch (e) {
+      if (e instanceof GarminError) return json({ error: e.message }, 502);
+      throw e;
+    }
+  }
+
+  const rename = /^activity\/(\d{1,15})$/.exec(sub);
+  if (rename && req.method === 'PUT') {
+    const auth = await store.get();
+    if (!auth) return json({ error: 'Garmin isn’t connected.' }, 409);
+    const body = (await req.json().catch(() => null)) as { name?: unknown } | null;
+    if (typeof body?.name !== 'string' || !body.name.trim()) return json({ error: 'Give a name.' }, 400);
+    try {
+      await new GarminClient(auth, store).updateActivity(Number(rename[1]), { activityName: body.name.trim().slice(0, 200) });
+      return json({ ok: true });
+    } catch (e) {
+      if (e instanceof GarminError) return json({ error: e.message }, 502);
+      throw e;
+    }
   }
 
   if (sub === 'recovery' && req.method === 'GET') {
