@@ -27,6 +27,8 @@ import {
   type RiderData,
 } from './data';
 import { ToolError, type JsonSchema, type Tool } from './protocol';
+import { forClaude, hrvVsBaseline } from '../../src/garmin/recovery';
+import { recoveryRange, MAX_RANGE_DAYS } from '../garmin';
 
 export interface ToolCtx {
   db: D1Database;
@@ -209,6 +211,7 @@ const getTrainingSummary: Tool<ToolCtx> = {
       .filter((x) => x.future && x.date >= addDays(d.today, 7) && weekday(x.date) === weekday(d.today))
       .map((x) => ({ date: x.date, ctl: r1(x.ctl), atl: r1(x.atl), tsb: r1(x.tsb) }));
     const est = estimateFtp(d.rides, 90, d.now);
+    const recovery = await recoveryBrief(ctx, d.today);
     return {
       today: d.today,
       weekday: weekday(d.today),
@@ -234,11 +237,63 @@ const getTrainingSummary: Tool<ToolCtx> = {
         .sort((a, b) => (a.date === b.date ? (a.order ?? 0) - (b.order ?? 0) : a.date < b.date ? -1 : 1))
         .map((p) => itemView(p, d)),
       projection_weekly: projection,
+      ...(recovery ? { recovery } : {}),
       notes: [
         'TSS for Strava activities uses power when there is a power meter, else heart rate, else a duration estimate.',
         'Progression levels: a productive workout is 0 to +1 above the zone level; never plan more than +1.5 above.',
         ...(d.ridesPending ? [`${d.ridesPending} RideBox rides are still being indexed; numbers may change slightly on the next call.`] : []),
       ],
+    };
+  },
+};
+
+const RECOVERY_NOTE =
+  'Recovery comes from the rider\'s Garmin watch. Sleep is the night that ended that morning. HRV is judged against the rider\'s own baseline range, not absolute numbers. ' +
+  'Treat it as one input next to form (TSB), recent outcomes and how the rider says they feel: low readiness, HRV below baseline for several days, a resting HR well above normal or poor sleep are reasons to ease off or swap in an easier day.';
+
+/** The last 7 days of Garmin recovery data for the summary, or null when Garmin isn't connected. Never fails the summary. */
+async function recoveryBrief(ctx: ToolCtx, today: DayKey) {
+  try {
+    const r = await recoveryRange(ctx.db, ctx.uid, addDays(today, -6), today);
+    if (!r) return null;
+    const days = forClaude(r.days);
+    const last = [...r.days].reverse().find((x) => x.hrv || x.sleep || x.readiness);
+    return {
+      source: 'Garmin Connect',
+      latest: last ? { ...days.find((x) => x?.date === last.date), hrv_vs_baseline: hrvVsBaseline(last.hrv) } : null,
+      last_7_days: days,
+      ...(r.error ? { error: `Some days couldn't be refreshed from Garmin: ${r.error}` } : {}),
+      note: RECOVERY_NOTE,
+    };
+  } catch (e) {
+    return { source: 'Garmin Connect', error: (e as Error).message };
+  }
+}
+
+const getRecovery: Tool<ToolCtx> = {
+  name: 'get_recovery',
+  title: 'Recovery (Garmin)',
+  description:
+    "Day-by-day recovery data from the rider's Garmin watch: sleep score and hours, overnight HRV with its 7-day average, baseline range and status, resting heart rate, " +
+    'Body Battery at wake and its high, average stress, and Garmin training readiness with its feedback and recovery time. Use it to judge whether the rider is ready for a hard session. ' +
+    `Defaults to the last 14 days; at most ${MAX_RANGE_DAYS} days. Says so if Garmin isn't connected.`,
+  inputSchema: { properties: { from: date('First day (default: 13 days ago)'), to: date('Last day (default: today)') }, additionalProperties: false },
+  annotations: { ...READ, openWorldHint: true },
+  async run(args, ctx) {
+    const d = await ctx.data();
+    const to = args.to ? realDate(args.to, 'to') : d.today;
+    const from = args.from ? realDate(args.from, 'from') : addDays(to, -13);
+    if (from > to) throw new ToolError('from must be on or before to.');
+    if (from < addDays(to, -(MAX_RANGE_DAYS - 1))) throw new ToolError(`At most ${MAX_RANGE_DAYS} days at a time.`);
+    const r = await recoveryRange(ctx.db, ctx.uid, from, to < d.today ? to : d.today);
+    if (!r) return { connected: false, note: 'Garmin isn\'t connected to RideBox. The rider can connect it in RideBox Settings → Garmin.' };
+    return {
+      connected: true,
+      from,
+      to,
+      days: forClaude(r.days).map((x) => ({ ...x, hrv_vs_baseline: hrvVsBaseline(r.days.find((y) => y.date === x?.date)?.hrv) })),
+      ...(r.error ? { error: `Some days couldn't be refreshed from Garmin: ${r.error}` } : {}),
+      note: RECOVERY_NOTE,
     };
   },
 };
@@ -811,6 +866,7 @@ const undoChange: Tool<ToolCtx> = {
 
 export const TOOLS: Tool<ToolCtx>[] = [
   getTrainingSummary,
+  getRecovery,
   getCalendar,
   getPlan,
   listActivities,
@@ -832,7 +888,7 @@ export const TOOLS: Tool<ToolCtx>[] = [
   undoChange,
 ];
 
-export const INSTRUCTIONS = `RideBox is the rider's indoor cycling training app: a calendar of structured ERG workouts, a training plan, rides recorded in RideBox and activities imported from Strava.
+export const INSTRUCTIONS = `RideBox is the rider's indoor cycling training app: a calendar of structured ERG workouts, a training plan, rides recorded in RideBox, activities imported from Strava and, when connected, recovery data from their Garmin watch.
 
 Act as their coach. Call get_training_summary first in a conversation; it gives today's date in the rider's time zone and the numbers everything else builds on.
 
@@ -842,6 +898,7 @@ Coaching principles (the same ones RideBox's in-app coach follows):
 - Progression levels (1-10 per zone): productive workouts are 0 to +1 above the rider's level in that zone; never schedule more than +1.5 above.
 - Missed workouts: move the key session if it fits without stacking hard days, otherwise drop the less important one. Don't chase missed volume.
 - Struggled or failed workouts: repeat the stimulus a little easier and check recovery.
+- Recovery (Garmin, when connected): low training readiness, HRV below the rider's baseline for several days, resting HR well above normal or poor sleep are reasons to ease off. Weigh it with form and how the rider feels; don't cancel a key session over one bad night.
 
 Making changes:
 - Changes save immediately and sync to the rider's browsers. Tell the rider what you changed. Every change can be listed with list_recent_changes and reverted with undo_change.

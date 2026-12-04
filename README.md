@@ -84,7 +84,7 @@ Strava's API doesn't let apps upload an activity as *Only You*. To keep uploads 
 
 RideBox is also an MCP server, so you can add it to Claude (claude.ai on the web, desktop or phone, and Claude Code) as a **custom connector**. Then you can talk through your training in any Claude chat, and Claude can change things directly.
 
-- **Read:** today's fitness, fatigue and form, FTP and its estimate, progression levels, weekly history, the active plan and its weekly targets, the calendar, rides with per-interval results, Strava activities, and your workout library.
+- **Read:** today's fitness, fatigue and form, FTP and its estimate, progression levels, weekly history, the active plan and its weekly targets, the calendar, rides with per-interval results, Strava activities, your workout library, and (with Garmin connected) day-by-day sleep, HRV, resting heart rate, Body Battery and training readiness (`get_recovery`, also summarized in `get_training_summary`).
 - **Change:** schedule, move, replace, skip, remove, or make a workout easier or harder; add notes; save new workouts to the library; create or edit plans; update FTP, weight or max HR.
 - Changes save straight away and reach your browsers on their next sync (when the tab gets focus, or within 5 minutes). New workouts go through the same checks as the in-app coach's. Every change is logged, so you can ask Claude to "list recent changes" or "undo that".
 - It uses your Claude subscription, not `ANTHROPIC_API_KEY`, and the in-app coach keeps working as before.
@@ -96,6 +96,31 @@ Dates use your time zone: the app saves it the first time it opens after this up
 **Connecting** (each rider connects their own): claude.ai → **Settings** → **Connectors** → **Add custom connector**. Name it *RideBox*, and set the URL to `https://ridebox.cc/mcp`. Click **Connect**: sign in to RideBox if asked, see which app is asking, and click **Allow**. Turn it on in a chat from the tools menu.
 
 The connector only sees the account that approved it, and removing that account cuts it off at once. Its sign-ins live in D1 (migration `0005_mcp.sql`). A connection lasts as long as you use it at least every 60 days. To disconnect, remove the connector in Claude.
+
+## Garmin recovery data
+
+Connect your Garmin account to bring your watch's **recovery data** into RideBox: sleep score and hours, overnight HRV against your own baseline, resting heart rate, Body Battery, stress and training readiness.
+
+- **Fitness** (and *Progress* on a phone) shows a **Recovery** card with last night's numbers and a two-week table.
+- The **Claude coach** reads the last 7 days before building a plan, adjusting the calendar or picking today's ride, and eases off when readiness is low, HRV is below your baseline for several days, or sleep was poor. It weighs this with your form and how you say you feel, so one bad night doesn't cancel a key session.
+- The **Claude connector** gets a `get_recovery` tool, and `get_training_summary` includes the last 7 days.
+- Rides still come in through Strava. Garmin Connect → Strava sync brings your outdoor rides over as before.
+
+**Connecting** (Settings → Garmin; each rider connects their own). Garmin has no API for personal apps, and its sign-in page blocks logins from servers, so you sign in once on your Mac and paste the token it saves. RideBox never sees your Garmin password.
+
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) (`brew install uv`).
+2. Sign in with [garmin_mcp](https://github.com/Taxuspt/garmin_mcp)'s sign-in tool (it handles MFA):
+   ```bash
+   uvx --python 3.12 --from git+https://github.com/Taxuspt/garmin_mcp garmin-mcp-auth --token-path ~/.garminconnect-ridebox
+   ```
+3. Copy the token file, paste it into **Settings → Garmin** and click **Connect Garmin**:
+   ```bash
+   pbcopy < ~/.garminconnect-ridebox/garmin_tokens.json
+   ```
+
+The Worker checks the token with Garmin, keeps it in D1 (migration `0008_garmin.sql`) and refreshes it the way Garmin's mobile app does, and the browser never gets it back. Keep that token folder for RideBox only: Garmin issues a new refresh token at each refresh, so if another tool also uses the same file, one of them stops working. If Garmin stops accepting the token, Settings shows the error. Run the command again with `--force-reauth` and paste the new file. Recovery days are cached in D1. Past days are fetched once; today and yesterday are refreshed at most every 30 minutes while you look at them. **Disconnect** deletes the token and the cached days.
+
+This uses the same unofficial endpoints as Garmin Connect's app and [python-garminconnect](https://github.com/cyberjunky/python-garminconnect), so a change on Garmin's side can break it until RideBox is updated.
 
 ## Getting workouts in
 

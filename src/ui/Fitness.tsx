@@ -7,6 +7,7 @@ import type { PlannedWorkout, StravaActivity } from '../training/model';
 import { formatDuration } from '../workout/model';
 import { FitnessChart, RangeSelect, rangeDays, SERIES, WeeklyBars, type FitnessRangeId } from './FitnessChart';
 import { RiderLog } from './RiderLog';
+import { Recovery } from './Recovery';
 
 export function Fitness({ rides, acts, calendar, settings, onSettingsChange, children }: {
   rides: RideRecord[];
@@ -67,6 +68,8 @@ export function Fitness({ rides, acts, calendar, settings, onSettingsChange, chi
           <div className="muted small">at {settings.units === 'imperial' ? `${Math.round(settings.riderKg * 2.20462)} lb` : `${settings.riderKg.toFixed(1)} kg`}</div>
         </div>
       </div>
+
+      <Recovery today={t} />
 
       <div className="card">
         <div className="row space">

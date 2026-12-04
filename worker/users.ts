@@ -21,6 +21,8 @@ export const USER_TABLES: [string, string][] = [
   ['docs', 'user_id'],
   ['coach_usage', 'user_id'],
   ['strava_auth', 'user_id'],
+  ['garmin_auth', 'user_id'],
+  ['garmin_daily', 'user_id'],
   ['ride_cache', 'user_id'],
   ['mcp_changes', 'user_id'],
   ['ct_bikes', 'user_id'],

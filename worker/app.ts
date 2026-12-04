@@ -13,6 +13,7 @@ import { CANONICAL_HOST, canConnectStrava } from './site';
 import { blob, pull, push, type SyncEnv } from './sync';
 import { coach, type CoachEnv } from './coach';
 import { d1Store, strava, type StravaEnv } from './strava';
+import { garmin } from './garmin';
 import { CHAIN_API, chainTracker } from './chains';
 import type { D1Kv } from './oauthKv';
 import { authorize } from './mcp/authorize';
@@ -58,6 +59,7 @@ async function api(req: Request, env: Env, url: URL, user: User, ctx: ExecutionC
     return Response.redirect(`${url.origin}/?${new URLSearchParams({ strava: 'error', message: STRAVA_CONNECT_ELSEWHERE })}`, 302);
   }
   if (url.pathname.startsWith('/api/strava/')) return strava(env, req, url, url.pathname.slice('/api/strava/'.length), d1Store(env.DB, uid));
+  if (url.pathname.startsWith('/api/garmin/')) return garmin(env.DB, req, url, url.pathname.slice('/api/garmin/'.length), uid);
   if (url.pathname.startsWith('/api/admin/')) return admin(env, req, url, url.pathname.slice('/api/admin/'.length), user);
   if (url.pathname === CHAIN_API || url.pathname.startsWith(`${CHAIN_API}/`)) return chainTracker(req, env, url, user.email, uid);
   return json({ error: 'Not found' }, 404);

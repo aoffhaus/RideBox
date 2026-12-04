@@ -9,6 +9,8 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { SCHEMAS, type CoachEvent, type CoachKind, type CoachRequest } from '../src/training/coachSchema';
+import { forClaude } from '../src/garmin/recovery';
+import { recoveryRange } from './garmin';
 
 export interface CoachEnv {
   DB: D1Database;
@@ -31,6 +33,7 @@ How you coach
 - Progression levels (1-10 per zone) say how hard a workout the rider can handle in that zone. A productive workout is 0 to +1 level above their current level; a stretch is +1 to +1.5. Never schedule workouts more than 1.5 above their level. A zone with no level is unrated: start with a moderate workout (about level 3).
 - Respect the calendar: put workouts only on days with available time and never longer than that day's minutes. Weekends usually take the long rides.
 - Outdoor rides from Strava count as real training. Don't double the load after a big outdoor weekend.
+- Recovery from the rider's Garmin watch, when present (sleep, overnight HRV against their own baseline, resting HR, Body Battery, training readiness): low readiness, HRV below baseline for several days, resting HR well above normal or poor sleep are reasons to ease off or move intensity later. Weigh it with form (TSB), recent outcomes and how the rider says they feel; one bad night alone doesn't cancel a key session. Mention it in your reasoning when it changed a decision.
 
 Adapting
 - Missed key workout: move it to the next suitable day if it fits without stacking hard days; otherwise drop the less important session. Don't try to catch up on missed volume.
@@ -81,7 +84,7 @@ async function record(env: CoachEnv, uid: string, day: string, input: number, ou
     .run();
 }
 
-export function buildUserMessage(req: CoachRequest): string {
+export function buildUserMessage(req: CoachRequest, recovery?: unknown[]): string {
   return [
     `Task: ${req.kind}`,
     TASKS[req.kind],
@@ -91,7 +94,24 @@ export function buildUserMessage(req: CoachRequest): string {
     '',
     'Rider context:',
     JSON.stringify(req.context),
+    ...(recovery?.length ? ['', 'Recovery from Garmin, last 7 days (sleep is the night that ended that morning):', JSON.stringify(recovery)] : []),
   ].join('\n');
+}
+
+const DAY_MS = 86_400_000;
+
+/** The last week of Garmin recovery data, if connected. Never holds up or fails the coach for long. */
+async function recentRecovery(env: CoachEnv, uid: string, today: string): Promise<unknown[] | undefined> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) return undefined;
+  const from = new Date(Date.parse(`${today}T00:00:00Z`) - 6 * DAY_MS).toISOString().slice(0, 10);
+  const timeout = new Promise<null>((ok) => setTimeout(() => ok(null), 10_000));
+  try {
+    const r = await Promise.race([recoveryRange(env.DB, uid, from, today), timeout]);
+    return r ? forClaude(r.days) : undefined;
+  } catch (e) {
+    console.error('coach: Garmin recovery', e);
+    return undefined;
+  }
 }
 
 export function validRequest(kind: string, body: unknown): body is CoachRequest {
@@ -116,6 +136,8 @@ export async function coach(env: CoachEnv, req: Request, kind: string, ctx: Exec
 
   const run = async () => {
     try {
+      const recovery = await recentRecovery(env, uid, body.context.today);
+      if (recovery?.length) await send({ type: 'status', text: 'Read your recovery from Garmin…' });
       await send({ type: 'status', text: 'Thinking it through…' });
       const stream = client.beta.messages.stream({
         model: MODEL,
@@ -125,7 +147,7 @@ export async function coach(env: CoachEnv, req: Request, kind: string, ctx: Exec
         thinking: { type: 'adaptive', display: 'summarized' },
         output_config: { effort: kind === 'today' ? 'medium' : 'high', format: { type: 'json_schema', schema: SCHEMAS[kind as CoachKind] as Record<string, unknown> } },
         system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
-        messages: [{ role: 'user', content: buildUserMessage(body) }],
+        messages: [{ role: 'user', content: buildUserMessage(body, recovery) }],
       });
       let outTokens = 0;
       let writing = false;

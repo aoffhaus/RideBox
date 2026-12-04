@@ -3,6 +3,7 @@ import { exportAll, importAll, reactLabel, type Backup, type Settings } from '..
 import { BOOKMARKLET } from './bookmarklet';
 import { CLAUDE_PROMPT } from './claudePrompt';
 import { StravaSettings } from './StravaSettings';
+import { GarminSettings } from './GarminSettings';
 import { AccountSettings, AdminSettings } from './Account';
 import { currentMe } from '../auth/session';
 import type { StravaConfig } from '../strava/strava';
@@ -102,6 +103,7 @@ export function SettingsPage({ settings, onSave, strava, onStravaChange, onImpor
       {!riderOnly && (
       <>
       <StravaSettings config={strava} onChange={onStravaChange} onImported={onImported} />
+      <GarminSettings />
 
       <h2>TrainerRoad workouts</h2>
       <ol className="steps">

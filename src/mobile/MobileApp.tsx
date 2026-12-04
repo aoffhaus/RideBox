@@ -21,6 +21,8 @@ import { MiniChart, useCardStats } from '../ui/CardActual';
 import { LEVEL_COLORS } from '../ui/Levels';
 import { FitnessChart, RangeSelect, rangeDays, SERIES, WeeklyBars, type FitnessRangeId } from '../ui/FitnessChart';
 import { StravaSettings } from '../ui/StravaSettings';
+import { GarminSettings } from '../ui/GarminSettings';
+import { Recovery } from '../ui/Recovery';
 import { RiderLog } from '../ui/RiderLog';
 import { PlannedCoach, TodayCard } from '../ui/Coach';
 import { ChainTracker } from '../chains/ChainTracker';
@@ -1445,6 +1447,7 @@ function ProgressScreen(p: MobileAppProps) {
           <div className="small muted">Weekly TSS</div>
           <WeeklyBars weeks={weeks} />
         </div>
+        <Recovery today={t} />
         <RiderLog settings={settings} today={t} onChange={p.onSettingsChange} />
       </div>
     </>
@@ -1526,6 +1529,9 @@ function MoreScreen(p: MobileAppProps & { onOpenActivity: (e: LoadEntry) => void
         <div className="m-section-label">Strava</div>
         <div className="m-card m-strava">
           <StravaSettings config={p.strava} onChange={p.onStravaChange} onImported={p.onImported} />
+        </div>
+        <div className="m-card m-strava">
+          <GarminSettings />
         </div>
 
         <button className="m-btn block ghost" onClick={p.onDesktop}>Open the full desktop site</button>

@@ -2,7 +2,7 @@
 // RideBox migrations applied. Covers the parts of the D1 API the Worker uses:
 // prepare().bind().first() / all() / run().
 
-const MIGRATIONS = ['0001_init.sql', '0002_blob_chunks.sql', '0003_strava_auth.sql', '0004_chain_tracker.sql', '0005_mcp.sql', '0006_multi_user.sql', '0007_auth.sql'];
+const MIGRATIONS = ['0001_init.sql', '0002_blob_chunks.sql', '0003_strava_auth.sql', '0004_chain_tracker.sql', '0005_mcp.sql', '0006_multi_user.sql', '0007_auth.sql', '0008_garmin.sql'];
 
 type Row = Record<string, unknown>;
 
